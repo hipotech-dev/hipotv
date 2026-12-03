@@ -1,0 +1,32 @@
+package com.hipotv.player
+
+/** Pure library rules, kept free of Android types so they can be unit tested. */
+object Rules {
+    private val extensions = setOf(
+        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v",
+        "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "vob", "ogv",
+    )
+    const val INTERNAL = "primary"
+    private const val WATCHED_FRACTION = 0.9
+
+    fun isVideo(name: String) = name.substringAfterLast('.', "").lowercase() in extensions
+
+    /** Stable identity: the same file keeps its history after a USB drive is reconnected. */
+    fun videoId(volume: String, path: String) = "${volume.lowercase()}|${path.trimStart('/')}"
+
+    fun isWatched(positionMs: Long, durationMs: Long) =
+        durationMs > 0 && positionMs >= durationMs * WATCHED_FRACTION
+
+    /** Position to store: finished videos restart from the beginning. */
+    fun resumePosition(positionMs: Long, durationMs: Long) =
+        if (positionMs < 5_000 || isWatched(positionMs, durationMs)) 0L else positionMs
+
+    fun formatDuration(ms: Long): String {
+        if (ms <= 0) return "--:--"
+        val s = ms / 1000
+        val h = s / 3600
+        val m = s % 3600 / 60
+        val sec = (s % 60).toString().padStart(2, '0')
+        return if (h > 0) "$h:${m.toString().padStart(2, '0')}:$sec" else "$m:$sec"
+    }
+}
