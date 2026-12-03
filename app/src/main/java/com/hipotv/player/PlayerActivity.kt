@@ -1,5 +1,6 @@
 package com.hipotv.player
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -125,6 +126,8 @@ class PlayerActivity : ComponentActivity() {
         save(id, player.currentPosition, player.duration)
     }
 
+    // Lint false positive: overriding Activity.dispatchKeyEvent is public Android API.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_MENU) {
             if (event.action == KeyEvent.ACTION_UP) cycleAspect()
