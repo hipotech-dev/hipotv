@@ -10,6 +10,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HIPO_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -17,6 +19,16 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Restore signing key (skipped when no secret is set)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hipotv.p12"
+            echo "HIPO_KEYSTORE=$RUNNER_TEMP/hipotv.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key secret. This APK cannot update an installed HipoTV."
+          fi
       - name: Test and build APKs
         run: bash gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
       - uses: actions/upload-artifact@v4
@@ -25,7 +37,7 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: HipoTV-release-unsigned
+          name: HipoTV-release
           path: app/build/outputs/apk/release/*.apk
       - name: Lint
         run: bash gradlew lintDebug || { cat app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt; exit 1; }

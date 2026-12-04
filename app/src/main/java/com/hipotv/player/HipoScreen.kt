@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
-import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -46,7 +45,7 @@ private fun sorted(videos: List<Video>, sort: Sort) = when (sort) {
 }
 
 /** Remembers the focused card so focus returns to it after the player or a dialog closes. */
-private class FocusMemory {
+internal class FocusMemory {
     var last: String? = null
     var pending by mutableStateOf<String?>(null)
     fun restore() {
@@ -55,7 +54,7 @@ private class FocusMemory {
 }
 
 @Composable
-private fun Modifier.remembered(memory: FocusMemory, key: String): Modifier {
+internal fun Modifier.remembered(memory: FocusMemory, key: String): Modifier {
     val requester = remember { FocusRequester() }
     if (memory.pending == key) {
         LaunchedEffect(key) {
@@ -80,16 +79,21 @@ private fun removableDrives(context: Context): List<String>? {
 fun HipoScreen(
     model: MainViewModel,
     resumeCount: Int,
-    onPlay: (List<Video>, Video, Boolean) -> Unit,
+    onPlay: (List<Video>, Video, Boolean, StartMode) -> Unit,
+    onRename: (Video, String) -> Unit,
+    onDelete: (Video) -> Unit,
     onGrant: () -> Unit,
     onAddFolder: () -> Unit,
 ) {
     val stored by model.videos.collectAsStateWithLifecycle()
     val scanning by model.scanning.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
+    val playlists by model.playlists.collectAsStateWithLifecycle()
+    val entries by model.entries.collectAsStateWithLifecycle()
     val all = remember(stored) { stored.filter { it.available } }
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
     var playlist by rememberSaveable { mutableStateOf<String?>(null) }
+    var customId by rememberSaveable { mutableStateOf<Long?>(null) }
     var sort by rememberSaveable { mutableStateOf(Sort.NAME) }
     var query by rememberSaveable { mutableStateOf("") }
     var selected by remember { mutableStateOf<Pair<List<Video>, Video>?>(null) }
@@ -101,9 +105,10 @@ fun HipoScreen(
         runCatching { homeButton.requestFocus() }
     }
     LaunchedEffect(resumeCount) { memory.restore() }
-    BackHandler(enabled = section != Section.HOME || playlist != null) {
-        if (playlist != null) {
+    BackHandler(enabled = section != Section.HOME || playlist != null || customId != null) {
+        if (playlist != null || customId != null) {
             playlist = null
+            customId = null
         } else {
             section = Section.HOME
             runCatching { homeButton.requestFocus() }
@@ -128,6 +133,7 @@ fun HipoScreen(
                         Chip(s.title, base.fillMaxWidth(), active = s == section) {
                             section = s
                             playlist = null
+                            customId = null
                         }
                     }
                 }
@@ -142,7 +148,21 @@ fun HipoScreen(
                     Text(message, color = Color.Gray, modifier = Modifier.padding(vertical = 8.dp))
 
                     when (section) {
-                        Section.HOME -> Home(all, scanning, memory, open)
+                        Section.HOME -> Home(
+                            all,
+                            scanning,
+                            memory,
+                            open,
+                            playlists,
+                            openCustom = {
+                                customId = it
+                                section = Section.PLAYLISTS
+                            },
+                            openAuto = {
+                                playlist = it
+                                section = Section.PLAYLISTS
+                            },
+                        )
                         Section.SEARCH -> {
                             OutlinedTextField(
                                 value = query,
@@ -155,32 +175,22 @@ fun HipoScreen(
                             Heading("Results (${results.size})")
                             Grid(results, "search", memory, open)
                         }
-                        Section.PLAYLISTS -> {
-                            val lists = remember(all) { Library.playlists(all) }
-                            val current = lists.firstOrNull { it.title == playlist }
-                            if (current == null) {
-                                Heading("Automatic playlists")
-                                LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(240.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    items(lists, key = { it.title }) { list ->
-                                        PlaylistCard(list, Modifier.remembered(memory, "pl/${list.title}")) {
-                                            playlist = list.title
-                                        }
-                                    }
-                                }
-                            } else {
-                                Heading("${current.title} (${current.videos.size})")
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Chip("Play all") { onPlay(current.videos, current.videos.first(), false) }
-                                    Chip("Shuffle") { onPlay(current.videos, current.videos.random(), true) }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Grid(current.videos, "list", memory, open)
-                            }
-                        }
+                        Section.PLAYLISTS -> PlaylistsScreen(
+                            model = model,
+                            all = all,
+                            playlists = playlists,
+                            entries = entries,
+                            customId = customId,
+                            autoTitle = playlist,
+                            onOpenCustom = { customId = it },
+                            onOpenAuto = { playlist = it },
+                            memory = memory,
+                            open = open,
+                            onPlayAll = { list, shuffle ->
+                                val first = if (shuffle) list.random() else list.first()
+                                onPlay(list, first, shuffle, StartMode.ASK)
+                            },
+                        )
                         else -> {
                             val natural = section == Section.RECENT || section == Section.CONTINUE ||
                                 section == Section.HISTORY
@@ -207,42 +217,62 @@ fun HipoScreen(
             }
         }
 
-        selected?.let { (list, v) ->
+        selected?.let { (list, chosen) ->
             val close = {
                 selected = null
                 memory.restore()
             }
-            AlertDialog(
-                onDismissRequest = close,
-                title = { Text(v.name) },
-                text = {
-                    val size = Formatter.formatFileSize(LocalContext.current, v.size)
-                    Text("Folder: ${v.folder.ifEmpty { "/" }}\nStorage: ${v.volume}\nSize: $size")
-                },
-                confirmButton = {
-                    Chip("Play") {
+            // Read the live record so favorite changes show immediately.
+            val video = all.firstOrNull { it.id == chosen.id }
+            if (video == null) {
+                LaunchedEffect(chosen.id) { close() }
+            } else {
+                MediaDialog(
+                    video = video,
+                    playlists = playlists,
+                    entries = entries,
+                    onDismiss = close,
+                    onPlay = { mode ->
                         close()
-                        onPlay(list, v, false)
-                    }
-                },
-                dismissButton = {
-                    Chip(if (v.favorite) "Remove favorite" else "Add favorite") {
-                        model.toggleFavorite(v.id)
+                        onPlay(list, video, false, mode)
+                    },
+                    onFavorite = { model.toggleFavorite(video.id) },
+                    onSetInPlaylist = { id, included -> model.setInPlaylist(id, video.id, included) },
+                    onCreatePlaylist = { model.createPlaylist(it, video.id) },
+                    onOpenFolder = {
                         close()
-                    }
-                },
-            )
+                        query = video.folder
+                        section = Section.SEARCH
+                    },
+                    onRename = {
+                        close()
+                        onRename(video, it)
+                    },
+                    onDelete = {
+                        close()
+                        onDelete(video)
+                    },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun Heading(text: String) {
+internal fun Heading(text: String) {
     Text(text, fontSize = 22.sp, color = Color.White, modifier = Modifier.padding(vertical = 10.dp))
 }
 
 @Composable
-private fun Home(all: List<Video>, scanning: Boolean, memory: FocusMemory, open: (List<Video>, Video) -> Unit) {
+private fun Home(
+    all: List<Video>,
+    scanning: Boolean,
+    memory: FocusMemory,
+    open: (List<Video>, Video) -> Unit,
+    custom: List<Playlist>,
+    openCustom: (Long) -> Unit,
+    openAuto: (String) -> Unit,
+) {
     val context = LocalContext.current
     val drives = remember(all, scanning) { removableDrives(context) }
     val rows = remember(all) {
@@ -289,10 +319,19 @@ private fun Home(all: List<Video>, scanning: Boolean, memory: FocusMemory, open:
             item {
                 Heading("Playlists")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(custom, key = { "custom-${it.id}" }) { list ->
+                        PlaylistCard(
+                            list.name,
+                            "My playlist",
+                            Modifier.remembered(memory, "home-my/${list.id}").width(240.dp),
+                        ) { openCustom(list.id) }
+                    }
                     items(playlists, key = { it.title }) { list ->
-                        PlaylistCard(list, Modifier.remembered(memory, "home-pl/${list.title}").width(240.dp)) {
-                            open(list.videos, list.videos.first())
-                        }
+                        PlaylistCard(
+                            list.title,
+                            "${list.videos.size} videos",
+                            Modifier.remembered(memory, "home-pl/${list.title}").width(240.dp),
+                        ) { openAuto(list.title) }
                     }
                 }
             }
@@ -301,15 +340,15 @@ private fun Home(all: List<Video>, scanning: Boolean, memory: FocusMemory, open:
 }
 
 @Composable
-private fun PlaylistCard(list: AutoPlaylist, modifier: Modifier, onClick: () -> Unit) {
+internal fun PlaylistCard(title: String, subtitle: String, modifier: Modifier, onClick: () -> Unit) {
     Column(modifier.tvClickable(onClick).padding(16.dp)) {
-        Text(list.title, fontSize = 18.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${list.videos.size} videos", color = Color.Gray)
+        Text(title, fontSize = 18.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(subtitle, color = Muted)
     }
 }
 
 @Composable
-private fun Grid(videos: List<Video>, tag: String, memory: FocusMemory, open: (List<Video>, Video) -> Unit) {
+internal fun Grid(videos: List<Video>, tag: String, memory: FocusMemory, open: (List<Video>, Video) -> Unit) {
     if (videos.isEmpty()) {
         Text("Nothing here yet.", color = Color.Gray)
         return

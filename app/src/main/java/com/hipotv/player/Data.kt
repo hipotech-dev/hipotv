@@ -4,12 +4,16 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "videos")
@@ -29,8 +33,82 @@ data class Video(
     val available: Boolean = true,
 )
 
+@Entity(tableName = "playlists")
+data class Playlist(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String)
+
+/** A video can be in many playlists; the file itself is never duplicated. */
+@Entity(tableName = "playlist_videos", primaryKeys = ["playlistId", "videoId"])
+data class PlaylistVideo(val playlistId: Long, val videoId: String, val position: Int)
+
 @Dao
 interface VideoDao {
+    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")
+    fun observePlaylists(): Flow<List<Playlist>>
+
+    @Query("SELECT * FROM playlist_videos ORDER BY playlistId, position")
+    fun observeEntries(): Flow<List<PlaylistVideo>>
+
+    @Insert
+    suspend fun insertPlaylist(playlist: Playlist): Long
+
+    @Query("UPDATE playlists SET name = :name WHERE id = :id")
+    suspend fun renamePlaylist(id: Long, name: String)
+
+    @Query("DELETE FROM playlists WHERE id = :id")
+    suspend fun deletePlaylistRow(id: Long)
+
+    @Query("DELETE FROM playlist_videos WHERE playlistId = :id")
+    suspend fun clearPlaylist(id: Long)
+
+    @Transaction
+    suspend fun deletePlaylist(id: Long) {
+        clearPlaylist(id)
+        deletePlaylistRow(id)
+    }
+
+    @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_videos WHERE playlistId = :id")
+    suspend fun nextPosition(id: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntry(entry: PlaylistVideo)
+
+    @Transaction
+    suspend fun addToPlaylist(playlistId: Long, videoId: String) {
+        insertEntry(PlaylistVideo(playlistId, videoId, nextPosition(playlistId)))
+    }
+
+    @Query("DELETE FROM playlist_videos WHERE playlistId = :playlistId AND videoId = :videoId")
+    suspend fun removeFromPlaylist(playlistId: Long, videoId: String)
+
+    @Upsert
+    suspend fun upsertEntries(entries: List<PlaylistVideo>)
+
+    @Query("DELETE FROM videos WHERE id = :id")
+    suspend fun deleteVideoRow(id: String)
+
+    @Query("DELETE FROM playlist_videos WHERE videoId = :id")
+    suspend fun deleteEntriesFor(id: String)
+
+    /** Used only after the user has deleted the file itself. */
+    @Transaction
+    suspend fun removeVideo(id: String) {
+        deleteEntriesFor(id)
+        deleteVideoRow(id)
+    }
+
+    @Query("UPDATE OR REPLACE playlist_videos SET videoId = :newId WHERE videoId = :oldId")
+    suspend fun moveEntries(oldId: String, newId: String)
+
+    /** After a rename: history, favorite and playlist membership follow the file. */
+    @Transaction
+    suspend fun replaceVideo(oldId: String, renamed: Video) {
+        upsert(listOf(renamed))
+        if (renamed.id != oldId) {
+            moveEntries(oldId, renamed.id)
+            deleteVideoRow(oldId)
+        }
+    }
+
     @Query("SELECT * FROM videos ORDER BY name COLLATE NOCASE")
     fun observe(): Flow<List<Video>>
 
@@ -75,12 +153,32 @@ interface VideoDao {
     }
 }
 
-@Database(entities = [Video::class], version = 1, exportSchema = false)
+/** Version 2 adds custom playlists. Existing videos, history and favorites are untouched. */
+private val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `playlists` " +
+                "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `playlist_videos` (`playlistId` INTEGER NOT NULL, " +
+                "`videoId` TEXT NOT NULL, `position` INTEGER NOT NULL, PRIMARY KEY(`playlistId`, `videoId`))",
+        )
+    }
+}
+
+@Database(
+    entities = [Video::class, Playlist::class, PlaylistVideo::class],
+    version = 2,
+    exportSchema = false,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun videos(): VideoDao
 
     companion object {
         fun create(context: Context) =
-            Room.databaseBuilder(context, AppDatabase::class.java, "hipotv.db").build()
+            Room.databaseBuilder(context, AppDatabase::class.java, "hipotv.db")
+                .addMigrations(MIGRATION_1_2)
+                .build()
     }
 }

@@ -3,7 +3,6 @@
 package com.hipotv.player
 
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,8 +14,11 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
@@ -45,6 +48,11 @@ private val aspects = listOf(
 )
 private val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private val seekChoices = listOf(5, 10, 15, 30)
+/** How playback of the first video begins. */
+enum class StartMode { ASK, RESUME, BEGINNING }
+
+private class ResumePrompt(val name: String, val position: Long, val begin: (Long) -> Unit)
+
 private val repeatModes = listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_ALL)
 
 class PlayerActivity : ComponentActivity() {
@@ -61,6 +69,11 @@ class PlayerActivity : ComponentActivity() {
     private var interaction by mutableIntStateOf(0)
     private var aspect by mutableIntStateOf(0)
     private var seekSeconds by mutableIntStateOf(10)
+    private var resumePrompt by mutableStateOf<ResumePrompt?>(null)
+
+    // Where Back goes from a panel, and which control regains focus afterwards.
+    private var parentPanel = PlayerPanel.NONE
+    private var lastControl = PLAY_CONTROL
 
     private val prefs by lazy { getSharedPreferences("player", Context.MODE_PRIVATE) }
 
@@ -142,15 +155,14 @@ class PlayerActivity : ComponentActivity() {
                 ready = true
                 controls = true
             }
-            if (position <= 0) {
-                begin(0)
-            } else {
-                AlertDialog.Builder(this@PlayerActivity)
-                    .setTitle(videos[index].name)
-                    .setPositiveButton("Resume at ${Rules.formatDuration(position)}") { _, _ -> begin(position) }
-                    .setNegativeButton("Play from beginning") { _, _ -> begin(0) }
-                    .setOnCancelListener { finish() }
-                    .show()
+            val mode = StartMode.valueOf(intent.getStringExtra(EXTRA_START) ?: StartMode.ASK.name)
+            when {
+                mode == StartMode.BEGINNING || position <= 0 -> begin(0)
+                mode == StartMode.RESUME -> begin(position)
+                else -> resumePrompt = ResumePrompt(videos[index].name, position) {
+                    resumePrompt = null
+                    begin(it)
+                }
             }
         }
     }
@@ -191,13 +203,13 @@ class PlayerActivity : ComponentActivity() {
         LaunchedEffect(controls, panel, interaction, ui.playing) {
             if (controls && panel == PlayerPanel.NONE && ui.playing) {
                 delay(5000)
-                controls = false
+                hideControls()
             }
         }
         BackHandler {
             when {
-                panel != PlayerPanel.NONE -> panel = PlayerPanel.NONE
-                controls -> controls = false
+                panel != PlayerPanel.NONE -> closePanel()
+                controls -> hideControls()
                 else -> finish()
             }
         }
@@ -205,47 +217,76 @@ class PlayerActivity : ComponentActivity() {
         Box(Modifier.fillMaxSize()) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
             if (controls && panel == PlayerPanel.NONE) {
+                IconControl(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    "Back",
+                    Modifier.align(Alignment.TopStart).padding(24.dp),
+                ) { finish() }
                 ControlBar(
                     ui = ui,
                     title = video?.name.orEmpty(),
                     seekSeconds = seekSeconds,
-                    aspect = aspects[aspect].first,
-                    onBack = { finish() },
+                    initialControl = lastControl,
+                    onFocus = { lastControl = it },
                     onPrevious = { previous() },
                     onSeek = { seek(it) },
                     onPlayPause = { playPause() },
                     onNext = { next() },
                     onRepeat = { cycleRepeat() },
                     onShuffle = { toggleShuffle() },
-                    onPanel = { panel = it },
+                    onPanel = { openPanel(it) },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
             val side = Modifier.align(Alignment.CenterEnd)
             if (panel == PlayerPanel.INFO && video != null) {
-                InfoPanel(video, ui, side) { panel = PlayerPanel.NONE }
+                InfoPanel(video, ui, side) { closePanel() }
             } else if (panel != PlayerPanel.NONE) {
                 ChoicePanel(panel.title, choices(panel), side)
             }
         }
+        resumePrompt?.let { prompt ->
+            ResumeDialog(
+                prompt.name,
+                prompt.position,
+                onResume = { prompt.begin(prompt.position) },
+                onRestart = { prompt.begin(0) },
+                onCancel = { finish() },
+            )
+        }
+    }
+
+    private fun openPanel(next: PlayerPanel) {
+        parentPanel = if (panel == PlayerPanel.SETTINGS) PlayerPanel.SETTINGS else PlayerPanel.NONE
+        panel = next
+    }
+
+    private fun closePanel() {
+        panel = parentPanel
+        parentPanel = PlayerPanel.NONE
+    }
+
+    private fun hideControls() {
+        controls = false
+        lastControl = PLAY_CONTROL
     }
 
     private fun choices(which: PlayerPanel): List<Choice> = when (which) {
         PlayerPanel.SETTINGS -> listOf(
-            Choice("Playback speed: ${ui.speed}x", false) { panel = PlayerPanel.SPEED },
-            Choice("Aspect ratio: ${aspects[aspect].first}", false) { panel = PlayerPanel.ASPECT },
-            Choice("Subtitle tracks", false) { panel = PlayerPanel.SUBTITLES },
-            Choice("Audio tracks", false) { panel = PlayerPanel.AUDIO },
+            Choice("Playback speed: ${ui.speed}x", false) { openPanel(PlayerPanel.SPEED) },
+            Choice("Aspect ratio: ${aspects[aspect].first}", false) { openPanel(PlayerPanel.ASPECT) },
+            Choice("Subtitle tracks", false) { openPanel(PlayerPanel.SUBTITLES) },
+            Choice("Audio tracks", false) { openPanel(PlayerPanel.AUDIO) },
             Choice(repeatLabel(ui.repeat), false) { cycleRepeat() },
             Choice(if (ui.shuffle) "Shuffle: On" else "Shuffle: Off", false) { toggleShuffle() },
-            Choice("Seek interval: ${seekSeconds}s", false) { panel = PlayerPanel.SEEK },
-            Choice("Video and player information", false) { panel = PlayerPanel.INFO },
+            Choice("Seek interval: ${seekSeconds}s", false) { openPanel(PlayerPanel.SEEK) },
+            Choice("Video and player information", false) { openPanel(PlayerPanel.INFO) },
         )
         PlayerPanel.SPEED -> speeds.map { speed ->
             Choice("${speed}x", speed == ui.speed) {
                 player.setPlaybackSpeed(speed)
                 prefs.edit().putFloat("speed", speed).apply()
-                panel = PlayerPanel.NONE
+                closePanel()
             }
         }
         PlayerPanel.ASPECT -> aspects.mapIndexed { i, (name, mode) ->
@@ -253,14 +294,14 @@ class PlayerActivity : ComponentActivity() {
                 aspect = i
                 view.resizeMode = mode
                 prefs.edit().putInt("aspect", i).apply()
-                panel = PlayerPanel.NONE
+                closePanel()
             }
         }
         PlayerPanel.SEEK -> seekChoices.map { seconds ->
             Choice("$seconds seconds", seconds == seekSeconds) {
                 seekSeconds = seconds
                 prefs.edit().putInt("seek", seconds).apply()
-                panel = PlayerPanel.NONE
+                closePanel()
             }
         }
         PlayerPanel.SUBTITLES -> trackChoices(C.TRACK_TYPE_TEXT)
@@ -270,7 +311,7 @@ class PlayerActivity : ComponentActivity() {
                 player.seekTo(i, 0)
                 player.prepare()
                 player.play()
-                panel = PlayerPanel.NONE
+                closePanel()
             }
         }
         else -> emptyList()
@@ -293,7 +334,7 @@ class PlayerActivity : ComponentActivity() {
                             .setTrackTypeDisabled(type, false)
                             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
                             .build()
-                        panel = PlayerPanel.NONE
+                        closePanel()
                     },
                 )
             }
@@ -305,7 +346,7 @@ class PlayerActivity : ComponentActivity() {
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(type, true)
                         .build()
-                    panel = PlayerPanel.NONE
+                    closePanel()
                 },
             )
         }
@@ -336,9 +377,9 @@ class PlayerActivity : ComponentActivity() {
         player.prepare()
     }
 
-    /** Restarts the current video, or goes to the previous one when near its start. */
+    /** Goes to the previous video; on the first one, restarts it. */
     private fun previous() {
-        player.seekToPrevious()
+        if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem() else player.seekTo(0)
         player.prepare()
     }
 
@@ -379,8 +420,10 @@ class PlayerActivity : ComponentActivity() {
     /** Remote keys that act on the player. Returns false to let focus navigation handle the key. */
     private fun handleKey(code: Int): Boolean {
         when (code) {
-            KeyEvent.KEYCODE_MENU ->
+            KeyEvent.KEYCODE_MENU -> {
+                parentPanel = PlayerPanel.NONE
                 panel = if (panel == PlayerPanel.SETTINGS) PlayerPanel.NONE else PlayerPanel.SETTINGS
+            }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> playPause()
             KeyEvent.KEYCODE_MEDIA_PLAY -> player.play()
             KeyEvent.KEYCODE_MEDIA_PAUSE -> player.pause()
@@ -433,16 +476,18 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_ID = "id"
         private const val EXTRA_SHUFFLE = "shuffle"
+        private const val EXTRA_START = "start"
 
         // Held in memory: large playlists exceed the size limit of an Intent.
         private var queue: List<String> = emptyList()
 
-        fun start(context: Context, list: List<Video>, video: Video, shuffle: Boolean = false) {
+        fun start(context: Context, list: List<Video>, video: Video, shuffle: Boolean, mode: StartMode) {
             queue = list.map { it.id }
             context.startActivity(
                 Intent(context, PlayerActivity::class.java)
                     .putExtra(EXTRA_ID, video.id)
-                    .putExtra(EXTRA_SHUFFLE, shuffle),
+                    .putExtra(EXTRA_SHUFFLE, shuffle)
+                    .putExtra(EXTRA_START, mode.name),
             )
         }
     }

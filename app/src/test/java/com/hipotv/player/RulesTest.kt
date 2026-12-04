@@ -30,6 +30,18 @@ class RulesTest {
         assertEquals(15_000L, Rules.seekTarget(5_000, 10_000, 0))
     }
 
+    @Test fun renameKeepsExtensionAndRejectsPaths() {
+        assertEquals("New.mp4", Rules.renamed("old.mp4", " New "))
+        assertEquals("New.MP4", Rules.renamed("old.mp4", "New.MP4"))
+        assertEquals(null, Rules.renamed("old.mp4", "a/b"))
+        assertEquals(null, Rules.renamed("old.mp4", "  "))
+    }
+
+    @Test fun reorderMovesOneItem() {
+        assertEquals(listOf(2, 1, 3), Rules.moved(listOf(1, 2, 3), 1, -1))
+        assertEquals(listOf(1, 2, 3), Rules.moved(listOf(1, 2, 3), 2, 1))
+    }
+
     @Test fun formatsDuration() {
         assertEquals("1:05", Rules.formatDuration(65_000))
         assertEquals("1:00:01", Rules.formatDuration(3_601_000))

@@ -2,27 +2,43 @@
 
 Your TV. Your Videos. Your Entertainment.
 
-Version 0.2.0. A work in progress that has not yet been verified on TV hardware.
+Version 0.3.0. A work in progress that has not yet been verified on TV hardware.
 
 ## Implemented
-- MediaStore and authorized-folder scanning, cancel, rescan on storage connect/remove
-- Home dashboard with video rows, playlist row and removable-storage status
-- Search (names, folders, extensions), sorting, favorites, history
-- Automatic playlists, including by folder and format, with Play all and Shuffle
-- Custom player controls: previous/next, seek, timeline, repeat, shuffle, subtitles, audio,
-  speed, Fit/Fill/Zoom, playlist panel, video information
-- Player settings on the Menu key (also a button), including seek interval
-- Resume prompt; progress saved on switching, leaving and periodically
+- MediaStore and authorized-folder scanning, rescan on storage connect/remove
+- Home dashboard, search, sorting, favorites, history, automatic playlists
+- Custom playlists: create, rename, delete, add, remove, reorder, shuffle, play all
+- Icon-based player controls, More settings panel, resume prompt, saved progress
+- Video popup: Play, Favorite, Playlist, Details, More
+- Rename and delete (authorized folders; indexed files need Android 11+)
+- HipoTV branding; optional stable signing from GitHub secrets
+
+## Changes in 0.3.0
+- Player redesigned with round icon controls and focus restoration
+- Video popup redesigned. Play resumes straight away; "Play from beginning" is under More
+- Custom playlists. Database version 2 with a migration that keeps history and favorites
+- Folders added before 0.3.0 are read-only: add them again to rename or delete in them
 
 ## Not implemented yet
-- Custom playlists (needs a database migration), Most Played
-- File manager
-- Storage capacity dashboard, settings screen, about, filters, list view, folder exclusion,
-  external subtitle files, Original aspect mode, release signing
+- File manager (browse, create folder, copy, move, multi-select)
+- Most Played, storage capacity dashboard, settings screen, about, filters, list view,
+  folder exclusion, external subtitle files, Original aspect mode
 
-## Changes in 0.2.0
-Redesigned home and player; HipoTV logo as adaptive icon, TV banner, splash screen and sidebar logo.
-No database schema change.
+## Signing
+Without a key, every CI build is signed differently and cannot update an installed app.
+Create a key once (PowerShell, using the OpenSSL shipped with Git for Windows):
+
+```powershell
+$ssl = "C:\Program Files\Git\usr\bin\openssl.exe"
+cd $env:USERPROFILE\Documents
+& $ssl req -x509 -newkey rsa:2048 -nodes -keyout hipotv.key -out hipotv.crt -days 10000 -subj "/CN=HipoTV"
+& $ssl pkcs12 -export -inkey hipotv.key -in hipotv.crt -name hipotv -out hipotv.p12
+Remove-Item hipotv.key, hipotv.crt
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\hipotv.p12")) | Set-Clipboard
+```
+
+In GitHub: Settings, Secrets and variables, Actions. Add `KEYSTORE_BASE64` (paste the clipboard)
+and `KEYSTORE_PASSWORD` (the password you typed). Back up `hipotv.p12` and never commit it.
 
 ## Get the APK
 1. Push this project to the `main` branch of a GitHub repository.
@@ -30,8 +46,8 @@ No database schema change.
 3. Download the **HipoTV-debug** artifact and unzip it.
 
 Pushing a tag such as `v0.1.0` also publishes the debug APK under **Releases**.
-The release APK is unsigned and cannot be installed until signing is set up.
-Each CI run signs debug builds with a new key, so uninstall the old version before installing a newer one.
+The release APK is installable only when the signing secrets are set.
+See **Signing** so that new builds can update the installed app.
 
 ## Install on a TV
 Copy the APK to a USB drive and open it with a file manager on the TV (allow unknown sources),
@@ -43,6 +59,9 @@ or run `adb connect TV_IP` then `adb install app-debug.apk`.
 3. Play, pause, seek, exit, reopen: the resume prompt appears.
    Try every player button with the remote, the Menu key, and Back.
 4. Add a favorite, unplug the drive, plug it in again: the favorite is still there.
+5. Popup: focus starts on PLAY; Favorite toggles; Playlist adds and removes; Back returns one step.
+6. Player: Repeat Off/One/All, Shuffle, Next, Previous; menus do not pause playback.
+7. Update from 0.2.0: favorites and history are still present.
 
 Automated tests cover only the pure rules and automatic playlists, not the UI or player.
 

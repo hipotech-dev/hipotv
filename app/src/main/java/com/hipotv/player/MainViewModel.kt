@@ -5,16 +5,20 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = (app as HipoApp).db.videos()
     val scanner = Scanner(app)
     val videos = dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val playlists = dao.observePlaylists().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val entries = dao.observeEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val scanning = MutableStateFlow(false)
     val message = MutableStateFlow("")
     private var job: Job? = null
@@ -43,6 +47,63 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
         scanning.value = false
         message.value = "Scan cancelled"
+    }
+
+    fun createPlaylist(name: String, videoId: String? = null) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val id = dao.insertPlaylist(Playlist(name = name.trim()))
+            if (videoId != null) dao.addToPlaylist(id, videoId)
+        }
+    }
+
+    fun renamePlaylist(id: Long, name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch { dao.renamePlaylist(id, name.trim()) }
+    }
+
+    fun deletePlaylist(id: Long) {
+        viewModelScope.launch { dao.deletePlaylist(id) }
+    }
+
+    fun setInPlaylist(playlistId: Long, videoId: String, included: Boolean) {
+        viewModelScope.launch {
+            if (included) dao.addToPlaylist(playlistId, videoId) else dao.removeFromPlaylist(playlistId, videoId)
+        }
+    }
+
+    /** Stores the order shown on screen. Unavailable videos keep their membership, after these. */
+    fun reorder(playlistId: Long, visibleIds: List<String>) {
+        val hidden = entries.value.filter { it.playlistId == playlistId && it.videoId !in visibleIds }
+        val ids = visibleIds + hidden.map { it.videoId }
+        viewModelScope.launch {
+            dao.upsertEntries(ids.mapIndexed { i, id -> PlaylistVideo(playlistId, id, i) })
+        }
+    }
+
+    /** Runs a rename or delete off the UI thread and reports failures in plain words. */
+    fun fileOperation(done: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            message.value = try {
+                withContext(Dispatchers.IO) { block() }
+                done
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                Log.w("HipoTV", "File change not allowed", e)
+                "Not allowed. Choose Add folder for this location again, then retry."
+            } catch (e: Exception) {
+                Log.w("HipoTV", "File change failed", e)
+                "File operation failed: ${e.message}"
+            }
+        }
+    }
+
+    suspend fun forget(id: String) = dao.removeVideo(id)
+
+    suspend fun applyRename(oldId: String, renamed: Video) {
+        check(renamed.id == oldId || dao.get(renamed.id)?.available != true) { "A file with that name exists" }
+        dao.replaceVideo(oldId, renamed)
     }
 
     fun toggleFavorite(id: String) {

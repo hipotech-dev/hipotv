@@ -12,8 +12,25 @@ android {
         applicationId = "com.hipotv.player"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
+    }
+    // A stable key from GitHub secrets lets a new build update the installed app.
+    val keystore = System.getenv("HIPO_KEYSTORE")
+    if (!keystore.isNullOrEmpty()) {
+        signingConfigs {
+            create("ci") {
+                storeFile = file(keystore)
+                storeType = "pkcs12"
+                storePassword = System.getenv("HIPO_KEYSTORE_PASSWORD")
+                keyAlias = "hipotv"
+                keyPassword = System.getenv("HIPO_KEYSTORE_PASSWORD")
+            }
+        }
+        buildTypes {
+            getByName("debug") { signingConfig = signingConfigs.getByName("ci") }
+            getByName("release") { signingConfig = signingConfigs.getByName("ci") }
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
@@ -28,6 +45,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")

@@ -12,6 +12,7 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,8 +31,23 @@ class MainActivity : ComponentActivity() {
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
             model.scan()
+        }
+    }
+
+    private var afterConsent: (() -> Unit)? = null
+    private val consent = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        if (it.resultCode == RESULT_OK) afterConsent?.invoke()
+        afterConsent = null
+    }
+    private val files by lazy {
+        FileOps(this, model, ::toast) { sender, action ->
+            afterConsent = action
+            consent.launch(IntentSenderRequest.Builder(sender).build())
         }
     }
 
@@ -53,7 +69,9 @@ class MainActivity : ComponentActivity() {
             HipoScreen(
                 model = model,
                 resumeCount = resumes.intValue,
-                onPlay = { list, video, shuffle -> PlayerActivity.start(this, list, video, shuffle) },
+                onPlay = { list, video, shuffle, start -> PlayerActivity.start(this, list, video, shuffle, start) },
+                onRename = { video, name -> files.rename(video, name) },
+                onDelete = { video -> files.delete(video) },
                 onGrant = { askPermission.launch(model.scanner.permission) },
                 onAddFolder = {
                     try {

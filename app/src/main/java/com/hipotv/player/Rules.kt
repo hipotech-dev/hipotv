@@ -27,6 +27,21 @@ object Rules {
         return if (durationMs > 0) target.coerceAtMost(durationMs) else target
     }
 
+    /** New file name for a rename, keeping the extension. Null if the input is not usable. */
+    fun renamed(oldName: String, input: String): String? {
+        val name = input.trim()
+        if (name.isEmpty() || name.startsWith('.') || name.any { it in "/\\:*?\"<>|" }) return null
+        val extension = oldName.substringAfterLast('.', "")
+        return if (extension.isEmpty() || name.endsWith(".$extension", true)) name else "$name.$extension"
+    }
+
+    /** Moves one item up (-1) or down (+1); out of range moves change nothing. */
+    fun <T> moved(list: List<T>, index: Int, delta: Int): List<T> {
+        val target = index + delta
+        if (index !in list.indices || target !in list.indices) return list
+        return list.toMutableList().apply { add(target, removeAt(index)) }
+    }
+
     fun formatDuration(ms: Long): String {
         if (ms <= 0) return "--:--"
         val s = ms / 1000
