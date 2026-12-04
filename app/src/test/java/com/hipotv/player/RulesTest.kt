@@ -1,0 +1,37 @@
+package com.hipotv.player
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RulesTest {
+    @Test fun recognisesVideoExtensions() {
+        assertTrue(Rules.isVideo("Movie.MKV"))
+        assertFalse(Rules.isVideo("photo.jpg"))
+        assertFalse(Rules.isVideo("mp4"))
+    }
+
+    @Test fun idIsStableAcrossVolumeCase() {
+        assertEquals(Rules.videoId("ABCD-1234", "/a/b.mp4"), Rules.videoId("abcd-1234", "a/b.mp4"))
+    }
+
+    @Test fun resumeRules() {
+        assertEquals(0L, Rules.resumePosition(2_000, 100_000))
+        assertEquals(50_000L, Rules.resumePosition(50_000, 100_000))
+        assertEquals(0L, Rules.resumePosition(95_000, 100_000))
+        assertTrue(Rules.isWatched(90_000, 100_000))
+        assertFalse(Rules.isWatched(10, 0))
+    }
+
+    @Test fun seekStaysInsideTheVideo() {
+        assertEquals(0L, Rules.seekTarget(5_000, -10_000, 100_000))
+        assertEquals(100_000L, Rules.seekTarget(95_000, 10_000, 100_000))
+        assertEquals(15_000L, Rules.seekTarget(5_000, 10_000, 0))
+    }
+
+    @Test fun formatsDuration() {
+        assertEquals("1:05", Rules.formatDuration(65_000))
+        assertEquals("1:00:01", Rules.formatDuration(3_601_000))
+    }
+}
