@@ -42,6 +42,11 @@ class RulesTest {
         assertEquals(listOf(1, 2, 3), Rules.moved(listOf(1, 2, 3), 2, 1))
     }
 
+    @Test fun thumbnailAvoidsTheOpeningFrame() {
+        assertEquals(60_000L, Rules.thumbnailMs(120_000))
+        assertEquals(15_000L, Rules.thumbnailMs(0))
+    }
+
     @Test fun formatsDuration() {
         assertEquals("1:05", Rules.formatDuration(65_000))
         assertEquals("1:00:01", Rules.formatDuration(3_601_000))
