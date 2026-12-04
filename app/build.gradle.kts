@@ -12,8 +12,8 @@ android {
         applicationId = "com.hipotv.player"
         minSdk = 23
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
     }
     // A stable key from GitHub secrets lets a new build update the installed app.
     val keystore = System.getenv("HIPO_KEYSTORE")

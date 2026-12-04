@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LockOpen
@@ -55,6 +56,7 @@ private enum class Section(val title: String, val icon: ImageVector) {
     PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.PlaylistPlay),
     INTERNAL("Internal Storage", Icons.Filled.Storage),
     EXTERNAL("External Storage", Icons.Filled.Usb),
+    FILES("File Manager", Icons.Filled.Folder),
     RECENT("Recently Added", Icons.Filled.Schedule),
     CONTINUE("Continue Watching", Icons.Filled.PlayCircle),
     FAVORITES("Favorites", Icons.Filled.Favorite),
@@ -109,18 +111,21 @@ private fun removableDrives(context: Context): List<String>? {
 @Composable
 fun HipoScreen(
     model: MainViewModel,
+    files: FilesViewModel,
     resumeCount: Int,
     onPlay: (List<Video>, Video, Boolean, StartMode) -> Unit,
     onRename: (Video, String) -> Unit,
     onDelete: (Video) -> Unit,
     onGrant: () -> Unit,
     onAddFolder: () -> Unit,
+    onGrantFiles: () -> Unit,
 ) {
     val stored by model.videos.collectAsStateWithLifecycle()
     val scanning by model.scanning.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     val playlists by model.playlists.collectAsStateWithLifecycle()
     val entries by model.entries.collectAsStateWithLifecycle()
+    val fileChanges by files.libraryChanges.collectAsStateWithLifecycle()
     val all = remember(stored) { stored.filter { it.available } }
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
     var playlist by rememberSaveable { mutableStateOf<String?>(null) }
@@ -138,6 +143,8 @@ fun HipoScreen(
         runCatching { homeButton.requestFocus() }
     }
     LaunchedEffect(resumeCount) { memory.restore() }
+    // The file manager changed videos on storage.
+    LaunchedEffect(fileChanges) { if (fileChanges > 0) model.scan() }
     BackHandler(enabled = section != Section.HOME || playlist != null || customId != null) {
         if (playlist != null || customId != null) {
             playlist = null
@@ -245,6 +252,13 @@ fun HipoScreen(
                                 val first = if (shuffle) list.random() else list.first()
                                 onPlay(list, first, shuffle, StartMode.ASK)
                             },
+                        )
+                        Section.FILES -> FilesScreen(
+                            model = files,
+                            resumeCount = resumeCount,
+                            scanning = scanning,
+                            onGrant = onGrantFiles,
+                            onPlay = { list, video -> onPlay(list, video, false, StartMode.ASK) },
                         )
                         else -> {
                             val natural = section == Section.RECENT || section == Section.CONTINUE ||

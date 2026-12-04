@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import java.io.File
 
 /**
  * Rename and delete through supported Android APIs only.
@@ -23,7 +24,12 @@ class FileOps(
 
     fun delete(video: Video) {
         val uri = Uri.parse(video.uri)
-        if (DocumentsContract.isDocumentUri(activity, uri)) {
+        if (uri.scheme == "file") {
+            model.fileOperation("Deleted ${video.name}") {
+                FileSystem.delete(File(checkNotNull(uri.path)))
+                model.forget(video.id)
+            }
+        } else if (DocumentsContract.isDocumentUri(activity, uri)) {
             model.fileOperation("Deleted ${video.name}") {
                 check(DocumentsContract.deleteDocument(resolver, uri)) { "The file was not deleted" }
                 model.forget(video.id)
@@ -42,7 +48,12 @@ class FileOps(
         val uri = Uri.parse(video.uri)
         val path = if (video.folder.isEmpty()) newName else "${video.folder}/$newName"
         val renamed = video.copy(id = Rules.videoId(video.volume, path), name = newName)
-        if (DocumentsContract.isDocumentUri(activity, uri)) {
+        if (uri.scheme == "file") {
+            model.fileOperation("Renamed to $newName") {
+                val file = FileSystem.rename(File(checkNotNull(uri.path)), newName)
+                model.applyRename(video.id, renamed.copy(uri = Uri.fromFile(file).toString()))
+            }
+        } else if (DocumentsContract.isDocumentUri(activity, uri)) {
             model.fileOperation("Renamed to $newName") {
                 val newUri = checkNotNull(DocumentsContract.renameDocument(resolver, uri, newName)) {
                     "The file was not renamed"
