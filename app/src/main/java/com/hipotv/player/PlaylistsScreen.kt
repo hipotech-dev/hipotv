@@ -124,13 +124,17 @@ internal fun PlaylistsScreen(
                     list.name,
                     "${videosOf(list.id, entries, byId).size} videos",
                     Modifier.remembered(memory, "my/${list.id}"),
+                    videosOf(list.id, entries, byId).firstOrNull(),
                 ) { onOpenCustom(list.id) }
             }
             item(span = { GridItemSpan(maxLineSpan) }) { Heading("Automatic playlists") }
             items(automatic, key = { it.title }) { list ->
-                PlaylistCard(list.title, "${list.videos.size} videos", Modifier.remembered(memory, "pl/${list.title}")) {
-                    onOpenAuto(list.title)
-                }
+                PlaylistCard(
+                    list.title,
+                    "${list.videos.size} videos",
+                    Modifier.remembered(memory, "pl/${list.title}"),
+                    list.videos.firstOrNull(),
+                ) { onOpenAuto(list.title) }
             }
         }
     }

@@ -42,6 +42,9 @@ object Rules {
         return list.toMutableList().apply { add(target, removeAt(index)) }
     }
 
+    /** Where to take a thumbnail: the middle, because openings are often black. */
+    fun thumbnailMs(durationMs: Long) = if (durationMs > 0) durationMs / 2 else 15_000L
+
     fun formatDuration(ms: Long): String {
         if (ms <= 0) return "--:--"
         val s = ms / 1000
