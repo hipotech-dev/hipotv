@@ -2,7 +2,7 @@
 
 Your TV. Your Videos. Your Entertainment.
 
-Version 0.4.0. A work in progress that has not yet been verified on TV hardware.
+Version 0.5.0. A work in progress that has not yet been verified on TV hardware.
 
 ## Implemented
 - MediaStore and authorized-folder scanning, rescan on storage connect/remove
@@ -12,6 +12,18 @@ Version 0.4.0. A work in progress that has not yet been verified on TV hardware.
 - Video popup: Play, Favorite, Playlist, Details, More
 - Rename and delete (authorized folders; indexed files need Android 11+)
 - HipoTV branding; optional stable signing from GitHub secrets
+- File manager: browse internal and USB storage, new folder, rename, copy, move, delete,
+  multi-select, sort, search, details, free space
+
+## Changes in 0.5.0
+- File manager, using "All files access" (Android 11+) or storage permission (Android 10 and older)
+- Copy and move never overwrite: a taken name gets a number. A cancelled or failed copy removes its partial file
+- History, favorites and playlists follow files renamed or moved in the file manager
+- On Android 10 and older, Android keeps USB drives and SD cards read-only for apps
+- If the TV has no settings screen for the permission:
+  `adb shell appops set com.hipotv.player MANAGE_EXTERNAL_STORAGE allow`
+- Google Play restricts "All files access"; this matters only if you publish there
+- Keep the app open during a large copy or move; it does not run as a background service
 
 ## Changes in 0.4.0
 - Thumbnails come from the middle of each video (15 s when the length is unknown), with fallback artwork
@@ -26,8 +38,7 @@ Version 0.4.0. A work in progress that has not yet been verified on TV hardware.
 - Folders added before 0.3.0 are read-only: add them again to rename or delete in them
 
 ## Not implemented yet
-- File manager (browse, create folder, copy, move, multi-select)
-- Most Played, storage capacity dashboard, settings screen, about, folder exclusion, external subtitle files, Original aspect mode
+- Most Played, a separate storage dashboard, settings screen, about, folder exclusion, external subtitle files, Original aspect mode
 
 ## Signing
 Without a key, every CI build is signed differently and cannot update an installed app.
@@ -67,8 +78,11 @@ or run `adb connect TV_IP` then `adb install app-debug.apk`.
 5. Popup: focus starts on PLAY; Favorite toggles; Playlist adds and removes; Back returns one step.
 6. Player: Repeat Off/One/All, Shuffle, Next, Previous; menus do not pause playback.
 7. Update from 0.2.0: favorites and history are still present.
+8. File Manager: allow access, then on a spare USB drive and test files try new folder, rename,
+   copy, move, delete, search and Select. Cancel a large copy; unplug the drive during one.
+9. Move a favorite video in the file manager: it is still a favorite afterwards.
 
-Automated tests cover only the pure rules and automatic playlists, not the UI or player.
+Automated tests cover the pure rules, automatic playlists and file operations, not the UI or player.
 
 ## Privacy
 No account, no ads, no analytics, no internet permission.
