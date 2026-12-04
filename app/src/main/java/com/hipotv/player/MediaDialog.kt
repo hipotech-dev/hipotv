@@ -83,8 +83,9 @@ fun MediaDialog(
     val context = LocalContext.current
     var page by remember { mutableStateOf(Page.MAIN) }
     var origin by remember { mutableStateOf(Page.MAIN) }
-    val info by produceState(MediaInfo(), video.uri) {
-        value = withContext(Dispatchers.IO) { readInfo(context, Uri.parse(video.uri)) }
+    var info by remember(video.uri) { mutableStateOf(MediaInfo()) }
+    LaunchedEffect(video.uri) {
+        info = withContext(Dispatchers.IO) { readInfo(context, Uri.parse(video.uri)) }
     }
     val duration = if (video.duration > 0) video.duration else info.duration
     val format = video.name.substringAfterLast('.', "").uppercase()
