@@ -29,14 +29,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -104,12 +102,7 @@ fun MediaDialog(
     ) {
         Column(Modifier.width(720.dp).clip(RoundedCornerShape(20.dp)).background(Panel).padding(24.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                AsyncImage(
-                    model = Uri.parse(video.uri),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.width(240.dp).height(135.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black),
-                )
+                Thumbnail(video, Modifier.width(240.dp).height(135.dp).clip(RoundedCornerShape(12.dp)))
                 Column {
                     Text(video.name, color = Color.White, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val facts = listOf(format, info.resolution, Rules.formatDuration(duration), size)

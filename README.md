@@ -2,7 +2,7 @@
 
 Your TV. Your Videos. Your Entertainment.
 
-Version 0.3.0. A work in progress that has not yet been verified on TV hardware.
+Version 0.4.0. A work in progress that has not yet been verified on TV hardware.
 
 ## Implemented
 - MediaStore and authorized-folder scanning, rescan on storage connect/remove
@@ -13,6 +13,12 @@ Version 0.3.0. A work in progress that has not yet been verified on TV hardware.
 - Rename and delete (authorized folders; indexed files need Android 11+)
 - HipoTV branding; optional stable signing from GitHub secrets
 
+## Changes in 0.4.0
+- Thumbnails come from the middle of each video (15 s when the length is unknown), with fallback artwork
+- New dark theme, compact icon sidebar, header actions, larger cards with duration and progress
+- Home rows with See all; playlist artwork; list view, watched filter and sort by location
+- Not yet: phone portrait layout, folder browsing with breadcrumbs, storage capacity, loading skeletons
+
 ## Changes in 0.3.0
 - Player redesigned with round icon controls and focus restoration
 - Video popup redesigned. Play resumes straight away; "Play from beginning" is under More
@@ -21,8 +27,7 @@ Version 0.3.0. A work in progress that has not yet been verified on TV hardware.
 
 ## Not implemented yet
 - File manager (browse, create folder, copy, move, multi-select)
-- Most Played, storage capacity dashboard, settings screen, about, filters, list view,
-  folder exclusion, external subtitle files, Original aspect mode
+- Most Played, storage capacity dashboard, settings screen, about, folder exclusion, external subtitle files, Original aspect mode
 
 ## Signing
 Without a key, every CI build is signed differently and cannot update an installed app.

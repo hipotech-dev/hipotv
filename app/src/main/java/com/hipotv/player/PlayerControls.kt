@@ -275,7 +275,7 @@ fun ChoicePanel(title: String, choices: List<Choice>, modifier: Modifier = Modif
             runCatching { first.requestFocus() }
         }
     }
-    Column(modifier.width(380.dp).fillMaxHeight().background(Color(0xF2121317)).padding(20.dp)) {
+    Column(modifier.width(380.dp).fillMaxHeight().background(Color(0xF2101827)).padding(20.dp)) {
         Text(title, fontSize = 22.sp, color = Accent, modifier = Modifier.padding(bottom = 12.dp))
         if (choices.isEmpty()) Text("No options for this video. Press Back.", color = Color.White)
         LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -296,7 +296,7 @@ fun InfoPanel(video: Video, ui: PlayerUi, modifier: Modifier = Modifier, onClose
     val close = remember { FocusRequester() }
     LaunchedEffect(Unit) { close.requestFocus() }
     val size = Formatter.formatFileSize(LocalContext.current, video.size)
-    Column(modifier.width(380.dp).fillMaxHeight().background(Color(0xF2121317)).padding(20.dp)) {
+    Column(modifier.width(380.dp).fillMaxHeight().background(Color(0xF2101827)).padding(20.dp)) {
         Text("Video information", fontSize = 22.sp, color = Accent)
         Text(
             "${video.name}\n\nFolder: ${video.folder.ifEmpty { "/" }}\nStorage: ${video.volume}\n" +
