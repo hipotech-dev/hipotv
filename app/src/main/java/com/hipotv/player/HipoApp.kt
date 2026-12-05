@@ -9,6 +9,9 @@ import kotlinx.coroutines.launch
 class HipoApp : Application() {
     val db by lazy { AppDatabase.create(this) }
 
+    /** The one connection to the playback service, shared by the player screen and the mini-player. */
+    val playback by lazy { PlaybackManager(this) }
+
     /** Outlives activities so playback progress is saved even while one is closing. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
