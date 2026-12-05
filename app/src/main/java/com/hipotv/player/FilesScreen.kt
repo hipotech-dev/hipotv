@@ -196,6 +196,9 @@ internal fun FilesScreen(
                     DriveRow(drive, focusAt(i)) { model.openRoot(drive) }
                 }
             } else {
+                if (state.loading && state.items.isEmpty()) {
+                    items(6) { Box(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(12.dp)).shimmer()) }
+                }
                 items(state.items.size, key = { state.items[it].file.path }) { i ->
                     val entry = state.items[i]
                     FileRow(
