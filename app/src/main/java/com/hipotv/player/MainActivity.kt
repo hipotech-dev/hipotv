@@ -6,9 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +23,7 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
     private val model: MainViewModel by viewModels()
+    private val filesModel: FilesViewModel by viewModels()
     private val handler = Handler(Looper.getMainLooper())
     private val rescan = Runnable { model.scan() }
     private val resumes = mutableIntStateOf(0)
@@ -37,6 +41,10 @@ class MainActivity : ComponentActivity() {
             )
             model.scan()
         }
+    }
+
+    private val askWrite = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) model.scan() else toast("Permission denied. The file manager cannot open storage.")
     }
 
     private var afterConsent: (() -> Unit)? = null
@@ -68,6 +76,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             HipoScreen(
                 model = model,
+                files = filesModel,
                 resumeCount = resumes.intValue,
                 onPlay = { list, video, shuffle, start -> PlayerActivity.start(this, list, video, shuffle, start) },
                 onRename = { video, name -> files.rename(video, name) },
@@ -80,6 +89,7 @@ class MainActivity : ComponentActivity() {
                         toast("This TV has no system folder picker.")
                     }
                 },
+                onGrantFiles = ::grantFileAccess,
             )
         }
         val filter = IntentFilter().apply {
@@ -92,6 +102,27 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             if (model.scanner.hasPermission()) model.scan() else askPermission.launch(model.scanner.permission)
         }
+    }
+
+    /** Android 11 and newer grant "All files access" on a settings screen, not in a dialog. */
+    private fun grantFileAccess() {
+        if (Build.VERSION.SDK_INT < 30) {
+            askWrite.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        val screens = listOf(
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")),
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+        )
+        for (screen in screens) {
+            try {
+                startActivity(screen)
+                return
+            } catch (e: ActivityNotFoundException) {
+                Log.w("HipoTV", "No settings screen for ${screen.action}", e)
+            }
+        }
+        toast("This TV has no screen for this setting. See the instructions shown.")
     }
 
     override fun onResume() {

@@ -1,15 +1,18 @@
 package com.hipotv.player
 
+import java.io.File
+import java.security.MessageDigest
+
 /** Pure library rules, kept free of Android types so they can be unit tested. */
 object Rules {
-    private val extensions = setOf(
-        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v",
-        "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "vob", "ogv",
-    )
     const val INTERNAL = "primary"
     private const val WATCHED_FRACTION = 0.9
 
-    fun isVideo(name: String) = name.substringAfterLast('.', "").lowercase() in extensions
+    /**
+     * Name-only check: true means "could be a video", never "is a video". Real verification is
+     * [MediaFileValidator] plus the media inspector; the library only trusts verified files.
+     */
+    fun isVideo(name: String) = MediaFileValidator.isCandidate(name)
 
     /** Stable identity: the same file keeps its history after a USB drive is reconnected. */
     fun videoId(volume: String, path: String) = "${volume.lowercase()}|${path.trimStart('/')}"
@@ -20,6 +23,15 @@ object Rules {
     /** Position to store: finished videos restart from the beginning. */
     fun resumePosition(positionMs: Long, durationMs: Long) =
         if (positionMs < 5_000 || isWatched(positionMs, durationMs)) 0L else positionMs
+
+    /** Progress worth storing, or null when the position should not overwrite what is saved. */
+    data class ProgressUpdate(val position: Long, val watched: Boolean)
+
+    fun progressUpdate(positionMs: Long, totalMs: Long): ProgressUpdate? {
+        // Skipping past a video must not erase where the viewer had got to.
+        if (positionMs < 5_000 && !isWatched(positionMs, totalMs)) return null
+        return ProgressUpdate(resumePosition(positionMs, totalMs), isWatched(positionMs, totalMs))
+    }
 
     /** Target of a relative seek, kept inside the video. A duration of 0 or less means unknown. */
     fun seekTarget(positionMs: Long, deltaMs: Long, durationMs: Long): Long {
@@ -40,6 +52,23 @@ object Rules {
         val target = index + delta
         if (index !in list.indices || target !in list.indices) return list
         return list.toMutableList().apply { add(target, removeAt(index)) }
+    }
+
+    /** Where to take a thumbnail: the middle, because openings are often black. */
+    fun thumbnailMs(durationMs: Long) = if (durationMs > 0) durationMs / 2 else 15_000L
+
+    /** Cache name for a video's picture. A replaced file has another size, so it gets a new one. */
+    fun thumbnailKey(videoId: String, size: Long): String =
+        MessageDigest.getInstance("MD5").digest("$videoId|$size".toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    /** The files to delete so the rest fit in [maxBytes], keeping the newest. */
+    fun cacheExcess(files: List<File>, maxBytes: Long): List<File> {
+        var total = 0L
+        return files.sortedByDescending { it.lastModified() }.filter {
+            total += it.length()
+            total > maxBytes
+        }
     }
 
     fun formatDuration(ms: Long): String {

@@ -2,9 +2,17 @@
 
 package com.hipotv.player
 
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import android.view.MotionEvent
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.app.PictureInPictureParams
+import android.os.Build
+import android.util.Rational
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
@@ -35,7 +43,12 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.core.content.ContextCompat
+import androidx.core.util.Consumer
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.media3.session.MediaController
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -56,11 +69,15 @@ private class ResumePrompt(val name: String, val position: Long, val begin: (Lon
 private val repeatModes = listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_ALL)
 
 class PlayerActivity : ComponentActivity() {
-    private lateinit var player: ExoPlayer
+    /** The shared player lives in HipoPlaybackService; this is only a remote control for it. */
+    private var controller: MediaController? = null
+    private val player: Player get() = checkNotNull(controller) { "Player not connected" }
+    private val manager get() = (application as HipoApp).playback
     private lateinit var view: PlayerView
     private var ready = false
     private var videos: List<Video> = emptyList()
-    private val durations = HashMap<String, Long>()
+    private var pip by mutableStateOf(false)
+    private var continueBackground by mutableStateOf(true)
     private var swallowedKey = 0
 
     private var ui by mutableStateOf(PlayerUi())
@@ -83,21 +100,72 @@ class PlayerActivity : ComponentActivity() {
         aspect = prefs.getInt("aspect", 0).coerceIn(0, aspects.lastIndex)
         seekSeconds = prefs.getInt("seek", 10)
 
-        player = ExoPlayer.Builder(this).build()
-        player.setPlaybackSpeed(prefs.getFloat("speed", 1f))
-        player.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF)
-        player.shuffleModeEnabled = intent.getBooleanExtra(EXTRA_SHUFFLE, false) || prefs.getBoolean("shuffle", false)
+        continueBackground = PlaybackSettings.continueInBackground(this)
 
         view = PlayerView(this).apply {
-            this.player = this@PlayerActivity.player
             useController = false
             resizeMode = aspects[aspect].second
+            setKeepContentOnPlayerReset(true)
             isFocusable = false
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        player.addListener(listener)
+        addOnPictureInPictureModeChangedListener(pipListener)
         setContent { HipoTheme { Screen() } }
-        load()
+        askNotificationPermissionOnce()
+        manager.withController { c ->
+            controller = c
+            c.addListener(listener)
+            load(c)
+        }
+    }
+
+    private val pipListener = Consumer<PictureInPictureModeChangedInfo> { info ->
+        pip = info.isInPictureInPictureMode
+        if (pip) {
+            controls = false
+            panel = PlayerPanel.NONE
+        } else if (lifecycle.currentState == Lifecycle.State.CREATED) {
+            // The PiP window was closed with its X button: that means stop watching.
+            manager.pause()
+            finish()
+        }
+    }
+
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** Needed on Android 13+ for the playback notification; Android TV has no such prompt. */
+    private fun askNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33 || packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return
+        if (prefs.getBoolean("asked_notifications", false)) return
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) return
+        prefs.edit().putBoolean("asked_notifications", true).apply()
+        askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Home pressed. With "continue", a supported device keeps the video in a floating window;
+        // otherwise audio carries on in the service and the video returns when the app does.
+        if (Build.VERSION.SDK_INT >= 26 && continueBackground && ready && controller?.isPlaying == true &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            runCatching {
+                enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        controller?.let { load(it) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        manager.attach(view)
     }
 
     private val listener = object : Player.Listener {
@@ -105,53 +173,58 @@ class PlayerActivity : ComponentActivity() {
 
         override fun onPlayerError(error: PlaybackException) {
             controls = true
-            Toast.makeText(
-                this@PlayerActivity,
-                "Cannot play this video. The TV may not support its codec, " +
-                    "or the file is unavailable (${error.errorCodeName}).",
-                Toast.LENGTH_LONG,
-            ).show()
-        }
-
-        // Save the video being left when playback moves on.
-        override fun onPositionDiscontinuity(
-            oldPosition: Player.PositionInfo,
-            newPosition: Player.PositionInfo,
-            reason: Int,
-        ) {
-            val id = oldPosition.mediaItem?.mediaId ?: return
-            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                save(id, oldPosition.positionMs, oldPosition.positionMs)
-            } else if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) {
-                save(id, oldPosition.positionMs, durations[id] ?: 0)
+            val current = videos.getOrNull(player.currentMediaItemIndex)
+            val message = when {
+                current?.status() == Validation.UNSUPPORTED_CODEC ->
+                    "This is a video, but this device cannot decode its format."
+                else -> "Cannot play this video. The file may be damaged or unavailable " +
+                    "(${error.errorCodeName})."
             }
+            Toast.makeText(this@PlayerActivity, message, Toast.LENGTH_LONG).show()
         }
 
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) {
-                saveCurrent()
                 controls = true
             }
         }
     }
 
-    private fun load() {
-        val startId = intent.getStringExtra(EXTRA_ID) ?: return finish()
+    private fun load(c: MediaController) {
+        val startId = intent.getStringExtra(EXTRA_ID)
         val dao = (application as HipoApp).db.videos()
         lifecycleScope.launch {
-            val ids = queue.takeIf { startId in it } ?: listOf(startId)
             val byId = dao.all().associateBy { it.id }
-            videos = ids.mapNotNull { byId[it] }
-            val index = videos.indexOfFirst { it.id == startId }
-            if (index < 0) return@launch finish()
-            val items = videos.map {
-                MediaItem.Builder().setMediaId(it.id).setUri(Uri.parse(it.uri)).build()
+            if (startId == null) {
+                // Expanding the mini-player or the notification: attach to what is already playing.
+                val ids = manager.queueIds(c)
+                if (ids.isEmpty()) return@launch finish()
+                videos = ids.map { byId[it] ?: Video(it, it, "", "", "", 0, 0, 0) }
+                ready = true
+                controls = true
+                return@launch
             }
+            val ids = queue.takeIf { startId in it } ?: listOf(startId)
+            // Verification gate: a rejected file can never enter the queue, whoever built the list.
+            videos = ids.mapNotNull { byId[it] }.filter { it.status().usable }
+            val index = videos.indexOfFirst { it.id == startId }
+            if (index < 0) {
+                Toast.makeText(this@PlayerActivity, "This file is not a playable video.", Toast.LENGTH_LONG).show()
+                return@launch finish()
+            }
+            // Same video and queue already loaded: take over the session without preparing it again.
+            if (c.currentMediaItem?.mediaId == startId && manager.queueIds(c) == videos.map { it.id }) {
+                ready = true
+                controls = true
+                return@launch
+            }
+            val items = videos.map(HipoPlaybackService::mediaItem)
             val position = videos[index].position
             fun begin(from: Long) {
-                player.setMediaItems(items, index, from)
-                player.prepare()
-                player.play()
+                c.shuffleModeEnabled = intent.getBooleanExtra(EXTRA_SHUFFLE, false) || prefs.getBoolean("shuffle", false)
+                c.setMediaItems(items, index, from)
+                c.prepare()
+                c.play()
                 ready = true
                 controls = true
             }
@@ -168,22 +241,21 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun refresh() {
-        val duration = player.duration.takeIf { it > 0 } ?: 0
-        val id = player.currentMediaItem?.mediaId
-        if (id != null && duration > 0 && durations.put(id, duration) == null) {
-            val app = application as HipoApp
-            app.scope.launch { app.db.videos().fillDuration(id, duration) }
-        }
-        val format = player.videoFormat
+        val p = controller ?: return
+        val duration = p.duration.takeIf { it > 0 } ?: 0
+        // Selected video format, read from the track list: the controller has no ExoPlayer.videoFormat.
+        val format = p.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
         ui = PlayerUi(
-            index = player.currentMediaItemIndex,
-            playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED,
-            position = player.currentPosition.coerceAtLeast(0),
+            index = p.currentMediaItemIndex,
+            playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED,
+            position = p.currentPosition.coerceAtLeast(0),
             duration = duration,
-            repeat = player.repeatMode,
-            shuffle = player.shuffleModeEnabled,
-            hasNext = player.hasNextMediaItem(),
-            speed = player.playbackParameters.speed,
+            repeat = p.repeatMode,
+            shuffle = p.shuffleModeEnabled,
+            hasNext = p.hasNextMediaItem(),
+            speed = p.playbackParameters.speed,
             format = if (format == null) "" else
                 "Resolution: ${format.width}x${format.height}\nVideo type: ${format.sampleMimeType}",
         )
@@ -193,11 +265,9 @@ class PlayerActivity : ComponentActivity() {
     private fun Screen() {
         // Keeps the timeline current and saves progress about every ten seconds.
         LaunchedEffect(Unit) {
-            var ticks = 0
             while (true) {
                 delay(500)
                 refresh()
-                if (player.isPlaying && ++ticks % 20 == 0) saveCurrent()
             }
         }
         LaunchedEffect(controls, panel, interaction, ui.playing) {
@@ -216,33 +286,38 @@ class PlayerActivity : ComponentActivity() {
         val video = videos.getOrNull(ui.index)
         Box(Modifier.fillMaxSize()) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-            if (controls && panel == PlayerPanel.NONE) {
-                IconControl(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    "Back",
-                    Modifier.align(Alignment.TopStart).padding(24.dp),
-                ) { finish() }
-                ControlBar(
-                    ui = ui,
-                    title = video?.name.orEmpty(),
-                    seekSeconds = seekSeconds,
-                    initialControl = lastControl,
-                    onFocus = { lastControl = it },
-                    onPrevious = { previous() },
-                    onSeek = { seek(it) },
-                    onPlayPause = { playPause() },
-                    onNext = { next() },
-                    onRepeat = { cycleRepeat() },
-                    onShuffle = { toggleShuffle() },
-                    onPanel = { openPanel(it) },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            }
-            val side = Modifier.align(Alignment.CenterEnd)
-            if (panel == PlayerPanel.INFO && video != null) {
-                InfoPanel(video, ui, side) { closePanel() }
-            } else if (panel != PlayerPanel.NONE) {
-                ChoicePanel(panel.title, choices(panel), side)
+            // Touch screens: a tap on the picture shows or hides the controls.
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tapped() } })
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                if (controls && panel == PlayerPanel.NONE && !pip) {
+                    IconControl(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        "Back",
+                        Modifier.align(Alignment.TopStart).padding(24.dp),
+                    ) { finish() }
+                    ControlBar(
+                        ui = ui,
+                        title = video?.name.orEmpty(),
+                        seekSeconds = seekSeconds,
+                        initialControl = lastControl,
+                        onFocus = { lastControl = it },
+                        onPrevious = { previous() },
+                        onSeek = { seek(it) },
+                        onSeekTo = { seekTo(it) },
+                        onPlayPause = { playPause() },
+                        onNext = { next() },
+                        onRepeat = { cycleRepeat() },
+                        onShuffle = { toggleShuffle() },
+                        onPanel = { openPanel(it) },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+                val side = Modifier.align(Alignment.CenterEnd)
+                if (panel == PlayerPanel.INFO && video != null) {
+                    InfoPanel(video, ui, side) { closePanel() }
+                } else if (panel != PlayerPanel.NONE) {
+                    ChoicePanel(panel.title, choices(panel), side)
+                }
             }
         }
         resumePrompt?.let { prompt ->
@@ -280,6 +355,13 @@ class PlayerActivity : ComponentActivity() {
             Choice(repeatLabel(ui.repeat), false) { cycleRepeat() },
             Choice(if (ui.shuffle) "Shuffle: On" else "Shuffle: Off", false) { toggleShuffle() },
             Choice("Seek interval: ${seekSeconds}s", false) { openPanel(PlayerPanel.SEEK) },
+            Choice(
+                if (continueBackground) "When leaving the player: keep playing" else "When leaving the player: stop",
+                false,
+            ) {
+                continueBackground = !continueBackground
+                PlaybackSettings.setContinueInBackground(this, continueBackground)
+            },
             Choice("Video and player information", false) { openPanel(PlayerPanel.INFO) },
         )
         PlayerPanel.SPEED -> speeds.map { speed ->
@@ -371,6 +453,22 @@ class PlayerActivity : ComponentActivity() {
         refresh()
     }
 
+    private fun seekTo(fraction: Float) {
+        if (player.duration <= 0) return
+        player.seekTo((player.duration * fraction).toLong())
+        interaction++
+        refresh()
+    }
+
+    private fun tapped() {
+        if (!ready) return
+        when {
+            panel != PlayerPanel.NONE -> closePanel()
+            controls -> hideControls()
+            else -> controls = true
+        }
+    }
+
     private fun next() {
         if (!player.hasNextMediaItem()) return
         player.seekToNextMediaItem()
@@ -393,28 +491,6 @@ class PlayerActivity : ComponentActivity() {
         player.shuffleModeEnabled = !player.shuffleModeEnabled
         prefs.edit().putBoolean("shuffle", player.shuffleModeEnabled).apply()
         refresh()
-    }
-
-    private fun save(id: String, position: Long, duration: Long) {
-        val app = application as HipoApp
-        app.scope.launch {
-            val total = if (duration > 0) duration else app.db.videos().get(id)?.duration ?: 0
-            // Skipping past a video must not erase where the viewer had got to.
-            if (position < 5_000 && !Rules.isWatched(position, total)) return@launch
-            app.db.videos().saveProgress(
-                id,
-                Rules.resumePosition(position, total),
-                Rules.isWatched(position, total),
-                System.currentTimeMillis(),
-            )
-        }
-    }
-
-    private fun saveCurrent() {
-        // A failed or unprepared player must not overwrite the stored position.
-        if (!ready || player.playerError != null || player.duration <= 0) return
-        val id = player.currentMediaItem?.mediaId ?: return
-        save(id, player.currentPosition, player.duration)
     }
 
     /** Remote keys that act on the player. Returns false to let focus navigation handle the key. */
@@ -462,14 +538,24 @@ class PlayerActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    // Touching a control restarts the countdown that hides them, as a remote key does.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_DOWN) interaction++
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onStop() {
-        saveCurrent()
-        player.pause()
+        // The video surface goes back to the mini-player; playback itself is not touched.
+        manager.detach(view)
+        // With "stop when leaving", Back and Home end playback. A rotation or PiP change does not.
+        if (!continueBackground && !isChangingConfigurations && !pip) manager.stop()
         super.onStop()
     }
 
     override fun onDestroy() {
-        player.release()
+        removeOnPictureInPictureModeChangedListener(pipListener)
+        controller?.removeListener(listener)
+        controller = null
         super.onDestroy()
     }
 
@@ -480,6 +566,12 @@ class PlayerActivity : ComponentActivity() {
 
         // Held in memory: large playlists exceed the size limit of an Intent.
         private var queue: List<String> = emptyList()
+
+        fun expandIntent(context: Context): Intent =
+            Intent(context, PlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        /** Opens the full-screen player on whatever is already playing. */
+        fun expand(context: Context) = context.startActivity(expandIntent(context))
 
         fun start(context: Context, list: List<Video>, video: Video, shuffle: Boolean, mode: StartMode) {
             queue = list.map { it.id }

@@ -2,6 +2,8 @@
 
 package com.hipotv.player
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,6 +90,7 @@ fun ControlBar(
     onFocus: (String) -> Unit,
     onPrevious: () -> Unit,
     onSeek: (Int) -> Unit,
+    onSeekTo: (Float) -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onRepeat: () -> Unit,
@@ -95,6 +98,7 @@ fun ControlBar(
     onPanel: (PlayerPanel) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val compact = isCompact()
     val restore = remember { FocusRequester() }
     val start = remember { initialControl }
     LaunchedEffect(Unit) {
@@ -147,7 +151,8 @@ fun ControlBar(
     Column(
         modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000), Color.Black)))
-            .padding(start = 48.dp, end = 48.dp, top = 40.dp, bottom = 16.dp),
+            .padding(horizontal = if (compact) 8.dp else 48.dp)
+            .padding(top = 40.dp, bottom = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -180,6 +185,10 @@ fun ControlBar(
                         direction != 0
                     }
                     .focusable()
+                    // Touch screens jump to the tapped point.
+                    .pointerInput(Unit) {
+                        detectTapGestures { onSeekTo((it.x / size.width).coerceIn(0f, 1f)) }
+                    }
                     .border(2.dp, if (timelineFocused) Accent else Color.Transparent, RoundedCornerShape(12.dp))
                     .padding(8.dp),
             ) {
@@ -188,7 +197,7 @@ fun ControlBar(
             Text(Rules.formatDuration(ui.duration), color = Muted, fontSize = 14.sp)
         }
         Row(
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             control("previous", Icons.Filled.SkipPrevious, "Previous video", false, true, onPrevious)
@@ -218,7 +227,10 @@ fun ControlBar(
             )
             control("next", Icons.Filled.SkipNext, "Next video", false, ui.hasNext, onNext)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 4.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 16.dp),
+            modifier = Modifier.padding(top = 4.dp),
+        ) {
             control(
                 "repeat",
                 if (ui.repeat == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
@@ -275,7 +287,7 @@ fun ChoicePanel(title: String, choices: List<Choice>, modifier: Modifier = Modif
             runCatching { first.requestFocus() }
         }
     }
-    Column(modifier.width(380.dp).fillMaxHeight().background(Color(0xF2121317)).padding(20.dp)) {
+    Column(modifier.widthIn(max = 380.dp).fillMaxWidth().fillMaxHeight().background(Color(0xF2101827)).padding(20.dp)) {
         Text(title, fontSize = 22.sp, color = Accent, modifier = Modifier.padding(bottom = 12.dp))
         if (choices.isEmpty()) Text("No options for this video. Press Back.", color = Color.White)
         LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -296,7 +308,7 @@ fun InfoPanel(video: Video, ui: PlayerUi, modifier: Modifier = Modifier, onClose
     val close = remember { FocusRequester() }
     LaunchedEffect(Unit) { close.requestFocus() }
     val size = Formatter.formatFileSize(LocalContext.current, video.size)
-    Column(modifier.width(380.dp).fillMaxHeight().background(Color(0xF2121317)).padding(20.dp)) {
+    Column(modifier.widthIn(max = 380.dp).fillMaxWidth().fillMaxHeight().background(Color(0xF2101827)).padding(20.dp)) {
         Text("Video information", fontSize = 22.sp, color = Accent)
         Text(
             "${video.name}\n\nFolder: ${video.folder.ifEmpty { "/" }}\nStorage: ${video.volume}\n" +

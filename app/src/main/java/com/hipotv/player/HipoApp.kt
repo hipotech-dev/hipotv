@@ -1,20 +1,22 @@
 package com.hipotv.player
 
 import android.app.Application
-import coil.ImageLoader
-import coil.ImageLoaderFactory
-import coil.decode.VideoFrameDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
-class HipoApp : Application(), ImageLoaderFactory {
+class HipoApp : Application() {
     val db by lazy { AppDatabase.create(this) }
+
+    /** The one connection to the playback service, shared by the player screen and the mini-player. */
+    val playback by lazy { PlaybackManager(this) }
 
     /** Outlives activities so playback progress is saved even while one is closing. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    override fun newImageLoader() = ImageLoader.Builder(this)
-        .components { add(VideoFrameDecoder.Factory()) }
-        .build()
+    override fun onCreate() {
+        super.onCreate()
+        scope.launch { ThumbnailStore.trim(this@HipoApp) }
+    }
 }

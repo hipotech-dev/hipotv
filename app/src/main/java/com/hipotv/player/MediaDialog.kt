@@ -29,14 +29,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -102,24 +100,34 @@ fun MediaDialog(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(Modifier.width(720.dp).clip(RoundedCornerShape(20.dp)).background(Panel).padding(24.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                AsyncImage(
-                    model = Uri.parse(video.uri),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.width(240.dp).height(135.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black),
-                )
+        val compact = isCompact()
+        Column(
+            Modifier.padding(12.dp).widthIn(max = 720.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp)).background(Panel)
+                .verticalScroll(rememberScrollState())
+                .padding(if (compact) 14.dp else 24.dp),
+        ) {
+            val facts: @Composable () -> Unit = {
                 Column {
                     Text(video.name, color = Color.White, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val facts = listOf(format, info.resolution, Rules.formatDuration(duration), size)
+                    val summary = listOf(format, info.resolution, Rules.formatDuration(duration), size)
                         .filter { it.isNotEmpty() }
-                    Text(facts.joinToString("  •  "), color = Muted)
+                    Text(summary.joinToString("  •  "), color = Muted)
                     Text(storage, color = Muted)
                     Text("/${video.folder}", color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (video.position > 0) {
                         Text("Play resumes at ${Rules.formatDuration(video.position)}", color = Accent)
                     }
+                }
+            }
+            if (compact) {
+                Thumbnail(video, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)))
+                Spacer(Modifier.height(10.dp))
+                facts()
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Thumbnail(video, Modifier.width(240.dp).height(135.dp).clip(RoundedCornerShape(12.dp)))
+                    facts()
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -137,22 +145,41 @@ fun MediaDialog(
                         origin = target
                         page = target
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionButton(Icons.Filled.PlayCircle, "PLAY", at(Page.MAIN).weight(1f), primary = true) {
+                    val play: @Composable (Modifier) -> Unit = { m ->
+                        ActionButton(Icons.Filled.PlayCircle, "PLAY", m.then(at(Page.MAIN)), primary = true) {
                             onPlay(StartMode.RESUME)
                         }
+                    }
+                    val favorite: @Composable (Modifier) -> Unit = { m ->
                         ActionButton(
                             if (video.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                             if (video.favorite) "UNFAVORITE" else "FAVORITE",
-                            Modifier.weight(1f),
+                            m,
                             active = video.favorite,
                             onClick = onFavorite,
                         )
-                        ActionButton(Icons.AutoMirrored.Filled.PlaylistAdd, "PLAYLIST", at(Page.PLAYLIST).weight(1f)) {
+                    }
+                    val playlist: @Composable (Modifier) -> Unit = { m ->
+                        ActionButton(Icons.AutoMirrored.Filled.PlaylistAdd, "PLAYLIST", m.then(at(Page.PLAYLIST))) {
                             go(Page.PLAYLIST)
                         }
-                        ActionButton(Icons.Filled.Info, "DETAILS", at(Page.DETAILS).weight(1f)) { go(Page.DETAILS) }
-                        ActionButton(Icons.Filled.MoreHoriz, "MORE", at(Page.MORE).weight(1f)) { go(Page.MORE) }
+                    }
+                    val details: @Composable (Modifier) -> Unit = { m ->
+                        ActionButton(Icons.Filled.Info, "DETAILS", m.then(at(Page.DETAILS))) { go(Page.DETAILS) }
+                    }
+                    val moreActions: @Composable (Modifier) -> Unit = { m ->
+                        ActionButton(Icons.Filled.MoreHoriz, "MORE", m.then(at(Page.MORE))) { go(Page.MORE) }
+                    }
+                    // Five buttons do not fit across a phone, so they wrap in the same order.
+                    val rows = if (compact) {
+                        listOf(listOf(play, favorite, playlist), listOf(details, moreActions))
+                    } else {
+                        listOf(listOf(play, favorite, playlist, details, moreActions))
+                    }
+                    for (row in rows) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (button in row) button(Modifier.weight(1f))
+                        }
                     }
                 }
                 Page.PLAYLIST -> PlaylistPicker(video, playlists, entries, onSetInPlaylist, onCreatePlaylist) {

@@ -1,5 +1,7 @@
 package com.hipotv.player
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -46,7 +48,10 @@ internal fun PlaylistsScreen(
         var edit by remember(custom.id) { mutableStateOf(Edit.NONE) }
         var name by remember(custom.id, edit) { mutableStateOf(custom.name) }
         Heading("${custom.name} (${videos.size})")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             if (videos.isNotEmpty()) {
                 Chip("Play all") { onPlayAll(videos, false) }
                 Chip("Shuffle") { onPlayAll(videos, true) }
@@ -66,12 +71,14 @@ internal fun PlaylistsScreen(
                     edit = Edit.NONE
                 }
             }
-            Edit.DELETE -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Edit.DELETE -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Delete this playlist? Video files are kept.", color = Color.White)
-                Chip("Cancel") { edit = Edit.NONE }
-                Chip("Delete playlist") {
-                    model.deletePlaylist(custom.id)
-                    onOpenCustom(null)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("Cancel") { edit = Edit.NONE }
+                    Chip("Delete playlist") {
+                        model.deletePlaylist(custom.id)
+                        onOpenCustom(null)
+                    }
                 }
             }
             Edit.ORDER -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -97,7 +104,7 @@ internal fun PlaylistsScreen(
     } else {
         var name by remember { mutableStateOf("") }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(240.dp),
+            columns = GridCells.Adaptive(if (isCompact()) 150.dp else 240.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -124,13 +131,17 @@ internal fun PlaylistsScreen(
                     list.name,
                     "${videosOf(list.id, entries, byId).size} videos",
                     Modifier.remembered(memory, "my/${list.id}"),
+                    videosOf(list.id, entries, byId).firstOrNull(),
                 ) { onOpenCustom(list.id) }
             }
             item(span = { GridItemSpan(maxLineSpan) }) { Heading("Automatic playlists") }
             items(automatic, key = { it.title }) { list ->
-                PlaylistCard(list.title, "${list.videos.size} videos", Modifier.remembered(memory, "pl/${list.title}")) {
-                    onOpenAuto(list.title)
-                }
+                PlaylistCard(
+                    list.title,
+                    "${list.videos.size} videos",
+                    Modifier.remembered(memory, "pl/${list.title}"),
+                    list.videos.firstOrNull(),
+                ) { onOpenAuto(list.title) }
             }
         }
     }

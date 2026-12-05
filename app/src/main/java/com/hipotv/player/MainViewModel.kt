@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -16,28 +17,33 @@ import kotlinx.coroutines.withContext
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = (app as HipoApp).db.videos()
     val scanner = Scanner(app)
-    val videos = dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    /** Null until the database has been read, which is when placeholders are shown. */
+    val videos: StateFlow<List<Video>?> =
+        dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val playlists = dao.observePlaylists().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val entries = dao.observeEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val scanning = MutableStateFlow(false)
     val message = MutableStateFlow("")
+    /** Numbers from the last finished scan: examined, videos found, files skipped, unreadable, duration. */
+    val lastScan = MutableStateFlow<ScanStats?>(null)
     private var job: Job? = null
 
     fun scan() {
         job?.cancel()
         job = viewModelScope.launch {
             scanning.value = true
-            message.value = "Scanning storage..."
+            message.value = "Preparing storage..."
             try {
-                val found = scanner.scan()
-                dao.merge(found)
-                message.value = "Scan complete: ${found.size} videos available"
+                val cache = dao.all().associateBy { it.id }
+                val stats = scanner.scan(cache, RoomLibrarySink(dao)) { message.value = it.message() }
+                lastScan.value = stats
+                message.value = stats.summary()
                 scanning.value = false
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("HipoTV", "Scan failed", e)
-                message.value = "Scan failed: ${e.message}"
+                message.value = "Scan could not finish. Check the storage and try again."
                 scanning.value = false
             }
         }
