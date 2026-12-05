@@ -8,6 +8,12 @@ object Library {
     private const val SHORT_MS = 5 * 60_000L
     private const val RECENT_LIMIT = 50
 
+    /**
+     * The only entry point to the visible library: available videos that were not rejected by
+     * verification. Everything on screen and in play queues is derived from this.
+     */
+    fun active(v: List<Video>) = v.filter { it.available && it.status().usable }
+
     fun recentlyAdded(v: List<Video>) = v.sortedByDescending { it.dateAdded }.take(RECENT_LIMIT)
     fun continueWatching(v: List<Video>) = v.filter { it.position > 0 }.sortedByDescending { it.lastPlayed }
     fun history(v: List<Video>) = v.filter { it.lastPlayed > 0 }.sortedByDescending { it.lastPlayed }

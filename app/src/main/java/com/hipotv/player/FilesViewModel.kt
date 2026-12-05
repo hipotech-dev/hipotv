@@ -48,6 +48,7 @@ private const val SEARCH_LIMIT = 500
 
 class FilesViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = (app as HipoApp).db.videos()
+    private val verifier = AndroidMediaVerifier(app)
     val state = MutableStateFlow(FilesState())
     val progress = MutableStateFlow<FileProgress?>(null)
 
@@ -341,26 +342,40 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
                     val (root, path) = locate(entry) ?: return@mapNotNull null
                     val id = Rules.videoId(root.volume, path)
                     val old = known[id]
-                    if (old != null && old.available) return@mapNotNull entry to old
+                    val trusted = old?.status() in setOf(Validation.VALID, Validation.UNSUPPORTED_CODEC)
+                    if (old != null && old.available && trusted && old.modifiedAt == entry.lastModified()) {
+                        return@mapNotNull entry to old
+                    }
+                    // Not verified yet, or changed since: look inside the file before it can be queued.
                     val uri = Uri.fromFile(entry).toString()
-                    val video = old?.copy(uri = uri, available = true) ?: Video(
-                        id = id,
-                        name = entry.name,
-                        uri = uri,
-                        volume = root.volume,
-                        folder = path.substringBeforeLast('/', ""),
-                        size = entry.length(),
-                        duration = 0,
-                        dateAdded = entry.lastModified(),
+                    val verdict = verifier.verify(
+                        ScanEntry(
+                            id = id, name = entry.name, uri = uri, volume = root.volume,
+                            folder = path.substringBeforeLast('/', ""), size = entry.length(),
+                            modified = entry.lastModified(), dateAdded = entry.lastModified(),
+                        ),
                     )
-                    added.add(video)
-                    entry to video
+                    val duration = if (verdict.durationMs > 0) verdict.durationMs else old?.duration ?: 0
+                    val checked = (old ?: Video(
+                        id = id, name = entry.name, uri = uri, volume = root.volume,
+                        folder = path.substringBeforeLast('/', ""), size = entry.length(),
+                        duration = duration, dateAdded = entry.lastModified(),
+                    )).copy(
+                        uri = uri, available = true, size = entry.length(), duration = duration,
+                        validation = verdict.status.code, mime = verdict.mime, container = verdict.container,
+                        videoCodec = verdict.videoCodec, width = verdict.width, height = verdict.height,
+                        verifiedAt = System.currentTimeMillis(), modifiedAt = entry.lastModified(),
+                    )
+                    // A rejected file already in the library is updated so it leaves the visible library;
+                    // a rejected new file is simply not stored.
+                    if (old != null || verdict.status.usable) added.add(checked)
+                    if (verdict.status.usable) entry to checked else null
                 }
                 if (added.isNotEmpty()) dao.upsert(added)
                 queue
             }
             val chosen = videos.firstOrNull { it.first == file }?.second
-            if (chosen == null) report("This video cannot be opened.")
+            if (chosen == null) report("This file is not a playable video.")
             else onReady(videos.map { it.second }, chosen)
         }
     }

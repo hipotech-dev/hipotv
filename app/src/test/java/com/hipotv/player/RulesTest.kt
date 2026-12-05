@@ -72,3 +72,10 @@ class RulesTest {
         assertEquals("1:00:01", Rules.formatDuration(3_601_000))
     }
 }
+
+class RulesCandidateTest {
+    @Test fun nameOnlyCheckStaysPermissiveForRealVideoExtensions() {
+        listOf("a.mp4", "a.MKV", "a.mts", "a.m2ts", "a.ts", "a.3gp", "a.ogv").forEach { assertTrue(it, Rules.isVideo(it)) }
+        listOf("a.txt", "a.json", "a.md", "a.js", "a.pdf", "a.srt", "a.mp4.txt").forEach { assertFalse(it, Rules.isVideo(it)) }
+    }
+}

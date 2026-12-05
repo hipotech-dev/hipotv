@@ -134,7 +134,7 @@ fun HipoScreen(
     val playlists by model.playlists.collectAsStateWithLifecycle()
     val entries by model.entries.collectAsStateWithLifecycle()
     val fileChanges by files.libraryChanges.collectAsStateWithLifecycle()
-    val all = remember(stored) { stored.orEmpty().filter { it.available } }
+    val all = remember(stored) { Library.active(stored.orEmpty()) }
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
     var playlist by rememberSaveable { mutableStateOf<String?>(null) }
     var customId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -337,10 +337,13 @@ fun HipoScreen(
                 if (compact) {
                     Column {
                         page(Modifier.weight(1f).fillMaxWidth())
+                        // Above the bottom bar, so neither covers the other.
+                        MiniPlayer()
                         BottomBar(section, Modifier.focusRequester(homeButton), go) { more = true }
                     }
                 } else {
-                    Row {
+                    Column {
+                    Row(Modifier.weight(1f)) {
                         LazyColumn(
                             Modifier.width(196.dp).fillMaxHeight().background(NavBackground),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
@@ -359,6 +362,9 @@ fun HipoScreen(
                             }
                         }
                         page(Modifier.weight(1f))
+                    }
+                    // Docked below the content, so it never covers a row or button.
+                    MiniPlayer()
                     }
                 }
             }

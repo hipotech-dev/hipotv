@@ -5,14 +5,14 @@ import java.security.MessageDigest
 
 /** Pure library rules, kept free of Android types so they can be unit tested. */
 object Rules {
-    private val extensions = setOf(
-        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v",
-        "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "vob", "ogv",
-    )
     const val INTERNAL = "primary"
     private const val WATCHED_FRACTION = 0.9
 
-    fun isVideo(name: String) = name.substringAfterLast('.', "").lowercase() in extensions
+    /**
+     * Name-only check: true means "could be a video", never "is a video". Real verification is
+     * [MediaFileValidator] plus the media inspector; the library only trusts verified files.
+     */
+    fun isVideo(name: String) = MediaFileValidator.isCandidate(name)
 
     /** Stable identity: the same file keeps its history after a USB drive is reconnected. */
     fun videoId(volume: String, path: String) = "${volume.lowercase()}|${path.trimStart('/')}"
@@ -23,6 +23,15 @@ object Rules {
     /** Position to store: finished videos restart from the beginning. */
     fun resumePosition(positionMs: Long, durationMs: Long) =
         if (positionMs < 5_000 || isWatched(positionMs, durationMs)) 0L else positionMs
+
+    /** Progress worth storing, or null when the position should not overwrite what is saved. */
+    data class ProgressUpdate(val position: Long, val watched: Boolean)
+
+    fun progressUpdate(positionMs: Long, totalMs: Long): ProgressUpdate? {
+        // Skipping past a video must not erase where the viewer had got to.
+        if (positionMs < 5_000 && !isWatched(positionMs, totalMs)) return null
+        return ProgressUpdate(resumePosition(positionMs, totalMs), isWatched(positionMs, totalMs))
+    }
 
     /** Target of a relative seek, kept inside the video. A duration of 0 or less means unknown. */
     fun seekTarget(positionMs: Long, deltaMs: Long, durationMs: Long): Long {
