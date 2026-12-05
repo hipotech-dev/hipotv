@@ -1,5 +1,6 @@
 package com.hipotv.player
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -45,6 +46,25 @@ class RulesTest {
     @Test fun thumbnailAvoidsTheOpeningFrame() {
         assertEquals(60_000L, Rules.thumbnailMs(120_000))
         assertEquals(15_000L, Rules.thumbnailMs(0))
+    }
+
+    @Test fun thumbnailKeyChangesWithTheFile() {
+        val key = Rules.thumbnailKey("primary|a.mp4", 10)
+        assertEquals(key, Rules.thumbnailKey("primary|a.mp4", 10))
+        assertTrue(key != Rules.thumbnailKey("primary|a.mp4", 11))
+        assertEquals(32, key.length)
+    }
+
+    @Test fun cacheKeepsTheNewestPictures() {
+        val files = (1..3).map { n ->
+            File.createTempFile("thumb", ".jpg").apply {
+                writeText("1234")
+                setLastModified(n * 100_000L)
+                deleteOnExit()
+            }
+        }
+        assertEquals(listOf(files[0]), Rules.cacheExcess(files, 8))
+        assertEquals(emptyList<File>(), Rules.cacheExcess(files, 12))
     }
 
     @Test fun formatsDuration() {

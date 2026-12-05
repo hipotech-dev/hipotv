@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -16,7 +17,9 @@ import kotlinx.coroutines.withContext
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = (app as HipoApp).db.videos()
     val scanner = Scanner(app)
-    val videos = dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    /** Null until the database has been read, which is when placeholders are shown. */
+    val videos: StateFlow<List<Video>?> =
+        dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val playlists = dao.observePlaylists().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val entries = dao.observeEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val scanning = MutableStateFlow(false)

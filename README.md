@@ -2,7 +2,7 @@
 
 Your TV. Your Videos. Your Entertainment.
 
-Version 0.5.0. A work in progress that has not yet been verified on TV hardware.
+Version 0.6.0. A work in progress that has not yet been verified on TV hardware.
 
 ## Implemented
 - MediaStore and authorized-folder scanning, rescan on storage connect/remove
@@ -14,6 +14,12 @@ Version 0.5.0. A work in progress that has not yet been verified on TV hardware.
 - HipoTV branding; optional stable signing from GitHub secrets
 - File manager: browse internal and USB storage, new folder, rename, copy, move, delete,
   multi-select, sort, search, details, free space
+
+## Changes in 0.6.0
+- Phone portrait layout: bottom navigation, wrapped popup buttons, narrower player controls
+- Touch in the player: tap the picture to show or hide controls, tap the timeline to jump
+- Short page transitions and loading placeholders
+- Thumbnails are saved on the device (up to 150 MB), so each video is decoded once
 
 ## Changes in 0.5.0
 - File manager, using "All files access" (Android 11+) or storage permission (Android 10 and older)
@@ -29,7 +35,6 @@ Version 0.5.0. A work in progress that has not yet been verified on TV hardware.
 - Thumbnails come from the middle of each video (15 s when the length is unknown), with fallback artwork
 - New dark theme, compact icon sidebar, header actions, larger cards with duration and progress
 - Home rows with See all; playlist artwork; list view, watched filter and sort by location
-- Not yet: phone portrait layout, folder browsing with breadcrumbs, storage capacity, loading skeletons
 
 ## Changes in 0.3.0
 - Player redesigned with round icon controls and focus restoration
@@ -81,6 +86,8 @@ or run `adb connect TV_IP` then `adb install app-debug.apk`.
 8. File Manager: allow access, then on a spare USB drive and test files try new folder, rename,
    copy, move, delete, search and Select. Cancel a large copy; unplug the drive during one.
 9. Move a favorite video in the file manager: it is still a favorite afterwards.
+10. Close and reopen the app: thumbnails appear without being generated again.
+11. On a phone held upright: every section is reachable, nothing is cut off, and rotating works.
 
 Automated tests cover the pure rules, automatic playlists and file operations, not the UI or player.
 
