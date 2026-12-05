@@ -1,5 +1,8 @@
 package com.hipotv.player
 
+import java.io.File
+import java.security.MessageDigest
+
 /** Pure library rules, kept free of Android types so they can be unit tested. */
 object Rules {
     private val extensions = setOf(
@@ -44,6 +47,20 @@ object Rules {
 
     /** Where to take a thumbnail: the middle, because openings are often black. */
     fun thumbnailMs(durationMs: Long) = if (durationMs > 0) durationMs / 2 else 15_000L
+
+    /** Cache name for a video's picture. A replaced file has another size, so it gets a new one. */
+    fun thumbnailKey(videoId: String, size: Long): String =
+        MessageDigest.getInstance("MD5").digest("$videoId|$size".toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    /** The files to delete so the rest fit in [maxBytes], keeping the newest. */
+    fun cacheExcess(files: List<File>, maxBytes: Long): List<File> {
+        var total = 0L
+        return files.sortedByDescending { it.lastModified() }.filter {
+            total += it.length()
+            total > maxBytes
+        }
+    }
 
     fun formatDuration(ms: Long): String {
         if (ms <= 0) return "--:--"

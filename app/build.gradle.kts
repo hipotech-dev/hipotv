@@ -12,8 +12,8 @@ android {
         applicationId = "com.hipotv.player"
         minSdk = 23
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
     }
     // A stable key from GitHub secrets lets a new build update the installed app.
     val keystore = System.getenv("HIPO_KEYSTORE")
@@ -57,6 +57,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("io.coil-kt:coil-video:2.7.0")
     testImplementation("junit:junit:4.13.2")
 }

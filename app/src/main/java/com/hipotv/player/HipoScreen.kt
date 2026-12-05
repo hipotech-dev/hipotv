@@ -1,5 +1,13 @@
 package com.hipotv.player
 
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import android.content.Context
 import android.os.Build
 import android.os.Environment
@@ -126,7 +134,7 @@ fun HipoScreen(
     val playlists by model.playlists.collectAsStateWithLifecycle()
     val entries by model.entries.collectAsStateWithLifecycle()
     val fileChanges by files.libraryChanges.collectAsStateWithLifecycle()
-    val all = remember(stored) { stored.filter { it.available } }
+    val all = remember(stored) { stored.orEmpty().filter { it.available } }
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
     var playlist by rememberSaveable { mutableStateOf<String?>(null) }
     var customId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -135,12 +143,16 @@ fun HipoScreen(
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
     var listView by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Pair<List<Video>, Video>?>(null) }
+    var more by remember { mutableStateOf(false) }
+    val compact = isCompact()
+    val loading = stored == null || (scanning && all.isEmpty())
     val memory = remember { FocusMemory() }
     val homeButton = remember { FocusRequester() }
 
+    // A remote needs a starting point; on a phone a focus outline would only be noise.
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { homeButton.requestFocus() }
+        if (!compact) runCatching { homeButton.requestFocus() }
     }
     LaunchedEffect(resumeCount) { memory.restore() }
     // The file manager changed videos on storage.
@@ -157,46 +169,32 @@ fun HipoScreen(
 
     val open: (List<Video>, Video) -> Unit = { list, video -> selected = list to video }
 
-    HipoTheme {
-        Surface(Modifier.fillMaxSize(), color = Backdrop) {
-            Row {
-                LazyColumn(
-                    Modifier.width(196.dp).fillMaxHeight().background(NavBackground),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    item {
-                        Image(
-                            painter = painterResource(R.drawable.logo),
-                            contentDescription = "HipoTV",
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                        )
-                    }
-                    items(Section.entries) { s ->
-                        val base = if (s == Section.HOME) Modifier.focusRequester(homeButton) else Modifier
-                        NavItem(s, s == section, base) {
-                            section = s
-                            playlist = null
-                            customId = null
-                        }
-                    }
-                }
-                Column(Modifier.weight(1f).padding(start = 20.dp, end = 20.dp, top = 14.dp)) {
+    val go: (Section) -> Unit = {
+        section = it
+        playlist = null
+        customId = null
+        more = false
+    }
+
+    val page: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier.padding(horizontal = if (compact) 12.dp else 20.dp).padding(top = if (compact) 8.dp else 14.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             section.title,
                             color = Color.White,
-                            fontSize = 26.sp,
+                            fontSize = if (compact) 20.sp else 26.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        HeaderButton(Icons.Filled.Search, "Search") { section = Section.SEARCH }
-                        if (scanning) HeaderButton(Icons.Filled.Close, "Cancel scan") { model.cancelScan() }
-                        else HeaderButton(Icons.Filled.Refresh, "Scan") { model.scan() }
-                        HeaderButton(Icons.Filled.CreateNewFolder, "Add folder") { onAddFolder() }
-                        if (!model.scanner.hasPermission()) HeaderButton(Icons.Filled.LockOpen, "Grant access") { onGrant() }
+                        HeaderButton(Icons.Filled.Search, "Search", !compact) { section = Section.SEARCH }
+                        if (scanning) HeaderButton(Icons.Filled.Close, "Cancel scan", !compact) { model.cancelScan() }
+                        else HeaderButton(Icons.Filled.Refresh, "Scan", !compact) { model.scan() }
+                        HeaderButton(Icons.Filled.CreateNewFolder, "Add folder", !compact) { onAddFolder() }
+                        if (!model.scanner.hasPermission()) {
+                            HeaderButton(Icons.Filled.LockOpen, "Grant access", !compact) { onGrant() }
+                        }
                     }
                     if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
                     Text(
@@ -207,7 +205,9 @@ fun HipoScreen(
                         modifier = Modifier.padding(vertical = 4.dp),
                     )
 
-                    when (section) {
+                    PageTransition(Triple(section, playlist, customId)) {
+                    if (loading && section != Section.FILES && section != Section.PLAYLISTS) SkeletonGrid()
+                    else when (section) {
                         Section.HOME -> Home(
                             all,
                             scanning,
@@ -286,16 +286,30 @@ fun HipoScreen(
                                     )
                                 }
                             }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("${shown.size} videos", color = Muted, modifier = Modifier.weight(1f))
+                            val choices: @Composable RowScope.() -> Unit = {
                                 if (!natural) {
                                     Chip("Sort: ${sort.title}") { sort = Sort.entries[(sort.ordinal + 1) % Sort.entries.size] }
-                                    Chip("Show: ${filter.title}") { filter = Filter.entries[(filter.ordinal + 1) % Filter.entries.size] }
+                                    Chip("Show: ${filter.title}") {
+                                        filter = Filter.entries[(filter.ordinal + 1) % Filter.entries.size]
+                                    }
                                 }
                                 Chip(if (listView) "Grid view" else "List view") { listView = !listView }
+                            }
+                            if (compact) {
+                                Text("${shown.size} videos", color = Muted)
+                                Row(
+                                    Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    content = choices,
+                                )
+                            } else {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("${shown.size} videos", color = Muted, modifier = Modifier.weight(1f))
+                                    choices()
+                                }
                             }
                             Spacer(Modifier.height(4.dp))
                             if (listView && shown.isNotEmpty()) {
@@ -311,6 +325,54 @@ fun HipoScreen(
                                 Grid(shown, section.name, memory, open)
                             }
                         }
+                    }
+                    }
+                }
+    }
+
+    HipoTheme {
+        Surface(Modifier.fillMaxSize(), color = Backdrop) {
+            // Keeps content clear of a phone's status and navigation bars; TVs have none.
+            Box(Modifier.safeDrawingPadding()) {
+                if (compact) {
+                    Column {
+                        page(Modifier.weight(1f).fillMaxWidth())
+                        BottomBar(section, Modifier.focusRequester(homeButton), go) { more = true }
+                    }
+                } else {
+                    Row {
+                        LazyColumn(
+                            Modifier.width(196.dp).fillMaxHeight().background(NavBackground),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            item {
+                                Image(
+                                    painter = painterResource(R.drawable.logo),
+                                    contentDescription = "HipoTV",
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                )
+                            }
+                            items(Section.entries) { s ->
+                                val base = if (s == Section.HOME) Modifier.focusRequester(homeButton) else Modifier
+                                NavItem(s, s == section, base) { go(s) }
+                            }
+                        }
+                        page(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        if (more) {
+            Dialog(onDismissRequest = { more = false }) {
+                LazyColumn(
+                    Modifier.clip(RoundedCornerShape(16.dp)).background(Panel),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(Section.entries.filter { it !in barSections }) { s ->
+                        NavItem(s, s == section, Modifier) { go(s) }
                     }
                 }
             }
@@ -384,15 +446,67 @@ private fun NavItem(section: Section, selected: Boolean, modifier: Modifier, onC
 }
 
 @Composable
-private fun HeaderButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun HeaderButton(icon: ImageVector, label: String, showLabel: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.tvClickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
-        Text(label, color = Color.White, fontSize = 13.sp)
+        Icon(
+            icon,
+            contentDescription = if (showLabel) null else label,
+            tint = Accent,
+            modifier = Modifier.size(if (showLabel) 18.dp else 22.dp),
+        )
+        if (showLabel) Text(label, color = Color.White, fontSize = 13.sp)
     }
+}
+
+private val barSections = listOf(Section.HOME, Section.ALL, Section.PLAYLISTS, Section.FILES)
+
+private val Section.shortTitle: String
+    get() = when (this) {
+        Section.ALL -> "Videos"
+        Section.FILES -> "Files"
+        else -> title
+    }
+
+/** Phone navigation: four main places and everything else under More. */
+@Composable
+private fun BottomBar(current: Section, home: Modifier, onSelect: (Section) -> Unit, onMore: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(NavBackground).padding(4.dp)) {
+        for (s in barSections) {
+            val base = if (s == Section.HOME) home else Modifier
+            BarItem(s.icon, s.shortTitle, s == current, base.weight(1f)) { onSelect(s) }
+        }
+        BarItem(Icons.Filled.Menu, "More", current !in barSections, Modifier.weight(1f), onMore)
+    }
+}
+
+@Composable
+private fun BarItem(icon: ImageVector, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.tvClickable(fill = Color.Transparent, onClick = onClick).padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val tint = if (selected) Accent else Muted
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(label, color = tint, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+/** A short fade and rise whenever the page changes. */
+@Composable
+private fun PageTransition(key: Any, content: @Composable ColumnScope.() -> Unit) {
+    val shown = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) { shown.animateTo(1f, tween(220)) }
+    Column(
+        Modifier.fillMaxSize().graphicsLayer {
+            alpha = shown.value
+            translationY = (1f - shown.value) * 24f
+        },
+        content = content,
+    )
 }
 
 @Composable
@@ -408,6 +522,7 @@ private fun Home(
     openAuto: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val cardWidth = if (isCompact()) 172.dp else 216.dp
     val drives = remember(all, scanning) { removableDrives(context) }
     val rows = remember(all) {
         listOf(
@@ -462,7 +577,7 @@ private fun Home(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(videos.take(20), key = { it.id }) { v ->
-                        VideoCard(v, Modifier.remembered(memory, "${section.name}/${v.id}").width(216.dp)) {
+                        VideoCard(v, Modifier.remembered(memory, "${section.name}/${v.id}").width(cardWidth)) {
                             open(videos, v)
                         }
                     }
@@ -483,7 +598,7 @@ private fun Home(
                         PlaylistCard(
                             list.name,
                             "My playlist",
-                            Modifier.remembered(memory, "home-my/${list.id}").width(216.dp),
+                            Modifier.remembered(memory, "home-my/${list.id}").width(cardWidth),
                             first,
                         ) { openCustom(list.id) }
                     }
@@ -491,7 +606,7 @@ private fun Home(
                         PlaylistCard(
                             list.title,
                             "${list.videos.size} videos",
-                            Modifier.remembered(memory, "home-pl/${list.title}").width(216.dp),
+                            Modifier.remembered(memory, "home-pl/${list.title}").width(cardWidth),
                             list.videos.firstOrNull(),
                         ) { openAuto(list.title) }
                     }
@@ -527,7 +642,7 @@ internal fun Grid(videos: List<Video>, tag: String, memory: FocusMemory, open: (
         return
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(196.dp),
+        columns = GridCells.Adaptive(if (isCompact()) 150.dp else 196.dp),
         contentPadding = PaddingValues(8.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),

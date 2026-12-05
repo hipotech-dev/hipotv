@@ -1,6 +1,15 @@
 package com.hipotv.player
 
-import android.net.Uri
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalConfiguration
+import java.io.File
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import coil.request.videoFrameMillis
 
 val Accent = Color(0xFFFFB020)
 val Backdrop = Color(0xFF090D16)
@@ -89,28 +97,73 @@ fun Chip(text: String, modifier: Modifier = Modifier, active: Boolean = false, o
     )
 }
 
-/** A frame from the middle of the video, over fallback artwork that shows if none can be read. */
+/** Phones held upright. TVs and landscape screens get the wide layout. */
+@Composable
+fun isCompact(): Boolean = LocalConfiguration.current.screenWidthDp < 600
+
+/** A light band that sweeps across a placeholder while something loads. */
+@Composable
+fun Modifier.shimmer(): Modifier {
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val at by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+        label = "shimmer",
+    )
+    // The value is read while drawing, so the animation does not recompose anything.
+    return drawBehind {
+        val start = -size.width + 2 * size.width * at
+        drawRect(Brush.horizontalGradient(listOf(Panel, Focused, Panel), start, start + size.width))
+    }
+}
+
+/** A frame from the middle of the video, over a placeholder or fallback artwork. */
 @Composable
 fun Thumbnail(video: Video, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val request = remember(video.uri, video.duration) {
-        ImageRequest.Builder(context)
-            .data(Uri.parse(video.uri))
-            .videoFrameMillis(Rules.thumbnailMs(video.duration))
-            .crossfade(true)
-            .build()
+    var picture by remember(video.id, video.size) { mutableStateOf<File?>(null) }
+    var failed by remember(video.id, video.size) { mutableStateOf(false) }
+    LaunchedEffect(video.id, video.size) {
+        val made = ThumbnailStore.get(context, video)
+        if (made == null) failed = true else picture = made
     }
     Box(
         modifier.background(Brush.linearGradient(listOf(Focused, Secondary))),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Filled.Movie, contentDescription = null, tint = Faint, modifier = Modifier.size(32.dp))
-        AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (picture == null && !failed) {
+            Box(Modifier.fillMaxSize().shimmer())
+        } else {
+            Icon(Icons.Filled.Movie, contentDescription = null, tint = Faint, modifier = Modifier.size(32.dp))
+        }
+        picture?.let {
+            AsyncImage(
+                model = ImageRequest.Builder(context).data(it).crossfade(true).build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/** Card-shaped placeholders shown while the library is being read. */
+@Composable
+fun SkeletonGrid() {
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(if (isCompact()) 150.dp else 196.dp),
+        contentPadding = PaddingValues(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(8) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).shimmer())
+                Box(Modifier.fillMaxWidth(0.8f).height(14.dp).clip(RoundedCornerShape(4.dp)).shimmer())
+                Box(Modifier.fillMaxWidth(0.5f).height(12.dp).clip(RoundedCornerShape(4.dp)).shimmer())
+            }
+        }
     }
 }
 
