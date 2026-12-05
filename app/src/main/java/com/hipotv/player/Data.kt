@@ -1,6 +1,7 @@
 package com.hipotv.player
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -31,7 +32,19 @@ data class Video(
     val watched: Boolean = false,
     val favorite: Boolean = false,
     val available: Boolean = true,
-)
+    /** See [Validation]. Defaults make rows from before 0.6.0 read as UNVERIFIED. */
+    @ColumnInfo(defaultValue = "0") val validation: Int = 0,
+    @ColumnInfo(defaultValue = "''") val mime: String = "",
+    @ColumnInfo(defaultValue = "''") val container: String = "",
+    @ColumnInfo(defaultValue = "''") val videoCodec: String = "",
+    @ColumnInfo(defaultValue = "0") val width: Int = 0,
+    @ColumnInfo(defaultValue = "0") val height: Int = 0,
+    @ColumnInfo(defaultValue = "0") val verifiedAt: Long = 0,
+    /** File modification time seen when last verified; a change triggers reverification. */
+    @ColumnInfo(defaultValue = "0") val modifiedAt: Long = 0,
+) {
+    fun status() = Validation.of(validation)
+}
 
 @Entity(tableName = "playlists")
 data class Playlist(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String)
@@ -121,8 +134,8 @@ interface VideoDao {
     @Upsert
     suspend fun upsert(videos: List<Video>)
 
-    @Query("UPDATE videos SET available = 0")
-    suspend fun markAllUnavailable()
+    @Query("UPDATE videos SET available = 0 WHERE id IN (:ids)")
+    suspend fun markUnavailable(ids: List<String>)
 
     @Query("UPDATE videos SET favorite = NOT favorite WHERE id = :id")
     suspend fun toggleFavorite(id: String)
@@ -134,22 +147,35 @@ interface VideoDao {
     @Query("UPDATE videos SET duration = :duration WHERE id = :id AND duration = 0")
     suspend fun fillDuration(id: String, duration: Long)
 
-    /** Merges a scan without losing history or favorites. Records are never deleted. */
+    @Query("SELECT * FROM videos WHERE id IN (:ids)")
+    suspend fun getAll(ids: List<String>): List<Video>
+
+    /**
+     * Writes scan results. User data (history, favorites) is re-read inside the transaction so a
+     * favorite toggled during a long scan is not overwritten. Records are never deleted.
+     */
     @Transaction
-    suspend fun merge(found: List<Video>) {
-        val old = all().associateBy { it.id }
-        markAllUnavailable()
+    suspend fun applyScanned(found: List<Video>) {
+        val fresh = getAll(found.map { it.id }).associateBy { it.id }
         upsert(found.map { v ->
-            val o = old[v.id] ?: return@map v
+            val o = fresh[v.id] ?: return@map v
             v.copy(
                 duration = if (v.duration > 0) v.duration else o.duration,
                 dateAdded = o.dateAdded,
-                position = o.position,
+                position = if (v.duration > 0 && o.position >= v.duration) 0 else o.position,
                 lastPlayed = o.lastPlayed,
                 watched = o.watched,
                 favorite = o.favorite,
             )
         })
+    }
+}
+
+/** Connects the scan engine to the database. */
+class RoomLibrarySink(private val dao: VideoDao) : LibrarySink {
+    override suspend fun apply(batch: List<Video>) = dao.applyScanned(batch)
+    override suspend fun markMissing(ids: List<String>) {
+        ids.chunked(500).forEach { dao.markUnavailable(it) }
     }
 }
 
@@ -167,9 +193,31 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+/**
+ * Version 3 adds media verification columns. Additive only: no table is rebuilt and no row is
+ * touched, so history, favorites, playlists and resume positions survive. Old rows read as
+ * UNVERIFIED and are verified by the next scan.
+ */
+internal val MIGRATION_2_3_SQL = listOf(
+    "ALTER TABLE `videos` ADD COLUMN `validation` INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE `videos` ADD COLUMN `mime` TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE `videos` ADD COLUMN `container` TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE `videos` ADD COLUMN `videoCodec` TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE `videos` ADD COLUMN `width` INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE `videos` ADD COLUMN `height` INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE `videos` ADD COLUMN `verifiedAt` INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE `videos` ADD COLUMN `modifiedAt` INTEGER NOT NULL DEFAULT 0",
+)
+
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_2_3_SQL.forEach { db.execSQL(it) }
+    }
+}
+
 @Database(
     entities = [Video::class, Playlist::class, PlaylistVideo::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -178,7 +226,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context) =
             Room.databaseBuilder(context, AppDatabase::class.java, "hipotv.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }
