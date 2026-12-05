@@ -2,6 +2,10 @@
 
 package com.hipotv.player
 
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import android.view.MotionEvent
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -216,33 +220,38 @@ class PlayerActivity : ComponentActivity() {
         val video = videos.getOrNull(ui.index)
         Box(Modifier.fillMaxSize()) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-            if (controls && panel == PlayerPanel.NONE) {
-                IconControl(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    "Back",
-                    Modifier.align(Alignment.TopStart).padding(24.dp),
-                ) { finish() }
-                ControlBar(
-                    ui = ui,
-                    title = video?.name.orEmpty(),
-                    seekSeconds = seekSeconds,
-                    initialControl = lastControl,
-                    onFocus = { lastControl = it },
-                    onPrevious = { previous() },
-                    onSeek = { seek(it) },
-                    onPlayPause = { playPause() },
-                    onNext = { next() },
-                    onRepeat = { cycleRepeat() },
-                    onShuffle = { toggleShuffle() },
-                    onPanel = { openPanel(it) },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            }
-            val side = Modifier.align(Alignment.CenterEnd)
-            if (panel == PlayerPanel.INFO && video != null) {
-                InfoPanel(video, ui, side) { closePanel() }
-            } else if (panel != PlayerPanel.NONE) {
-                ChoicePanel(panel.title, choices(panel), side)
+            // Touch screens: a tap on the picture shows or hides the controls.
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tapped() } })
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                if (controls && panel == PlayerPanel.NONE) {
+                    IconControl(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        "Back",
+                        Modifier.align(Alignment.TopStart).padding(24.dp),
+                    ) { finish() }
+                    ControlBar(
+                        ui = ui,
+                        title = video?.name.orEmpty(),
+                        seekSeconds = seekSeconds,
+                        initialControl = lastControl,
+                        onFocus = { lastControl = it },
+                        onPrevious = { previous() },
+                        onSeek = { seek(it) },
+                        onSeekTo = { seekTo(it) },
+                        onPlayPause = { playPause() },
+                        onNext = { next() },
+                        onRepeat = { cycleRepeat() },
+                        onShuffle = { toggleShuffle() },
+                        onPanel = { openPanel(it) },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+                val side = Modifier.align(Alignment.CenterEnd)
+                if (panel == PlayerPanel.INFO && video != null) {
+                    InfoPanel(video, ui, side) { closePanel() }
+                } else if (panel != PlayerPanel.NONE) {
+                    ChoicePanel(panel.title, choices(panel), side)
+                }
             }
         }
         resumePrompt?.let { prompt ->
@@ -371,6 +380,22 @@ class PlayerActivity : ComponentActivity() {
         refresh()
     }
 
+    private fun seekTo(fraction: Float) {
+        if (player.duration <= 0) return
+        player.seekTo((player.duration * fraction).toLong())
+        interaction++
+        refresh()
+    }
+
+    private fun tapped() {
+        if (!ready) return
+        when {
+            panel != PlayerPanel.NONE -> closePanel()
+            controls -> hideControls()
+            else -> controls = true
+        }
+    }
+
     private fun next() {
         if (!player.hasNextMediaItem()) return
         player.seekToNextMediaItem()
@@ -460,6 +485,12 @@ class PlayerActivity : ComponentActivity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    // Touching a control restarts the countdown that hides them, as a remote key does.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_DOWN) interaction++
+        return super.dispatchTouchEvent(event)
     }
 
     override fun onStop() {
