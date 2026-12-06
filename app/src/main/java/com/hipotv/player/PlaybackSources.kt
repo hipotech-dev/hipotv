@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object PlaybackSources {
     /** Addresses that must be read through the content resolver. */
-    private val contentOnly: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val contentOnly: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val pathCache = ConcurrentHashMap<String, String>()
 
     fun directEnabled(uri: String): Boolean = uri !in contentOnly
