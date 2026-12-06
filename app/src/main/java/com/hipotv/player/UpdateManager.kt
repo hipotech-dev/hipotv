@@ -82,6 +82,15 @@ internal class UpdateManager(
 
     // ---- Checking ----
 
+    /**
+     * The explicit Exit ends the session for good, so the next launch must behave like a first launch: the check
+     * is not skipped for having run recently, and an offer that was put off with "remind me later" is shown again.
+     * Written synchronously, because the process is ended right after.
+     */
+    fun resetForExit() {
+        prefs.edit().remove("last_attempt").remove("snoozed_code").remove("snooze_until").commit()
+    }
+
     /** Called once per app launch. Waits a few seconds so the screen and the library scan start first. */
     fun onLaunch() {
         if (!enabled || !HipoSettings.updateAutoCheck.value) return

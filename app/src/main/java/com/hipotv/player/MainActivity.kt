@@ -178,13 +178,19 @@ class MainActivity : ComponentActivity() {
 
     /**
      * The explicit Exit (Settings). Ends everything: playback stops, the queue is cleared and forgotten,
-     * the notification goes, the service and the player are released, and the whole task is closed. No
-     * process killing; the app simply has nothing left running. Android HOME never comes here.
+     * the notification goes, the service and the player are released, the whole task is closed and the process is ended, so
+     * nothing of the session survives and the next launch is a cold start. Android HOME never comes here.
      */
     private fun exitApp() {
         PlaybackLog.ui("MainActivity", "explicit exit")
-        (application as HipoApp).playback.shutdown("settings exit")
+        val app = application as HipoApp
+        app.playback.shutdown("settings exit")
+        // Next launch is a fresh one: update check runs again and a postponed offer comes back.
+        app.updates.resetForExit()
         finishAndRemoveTask()
+        // End the process once the service has removed its notification and the saved queue is forgotten, so
+        // nothing of this session survives: the next launch is a cold start with the startup sound and animation.
+        Handler(Looper.getMainLooper()).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, EXIT_KILL_DELAY_MS)
     }
 
     /**
@@ -229,6 +235,11 @@ class MainActivity : ComponentActivity() {
         handler.removeCallbacks(rescan)
         unregisterReceiver(storageReceiver)
         super.onDestroy()
+    }
+
+    private companion object {
+        /** Long enough for the service to stop, drop its notification and finish the queue forget; short enough to feel instant. */
+        const val EXIT_KILL_DELAY_MS = 900L
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
