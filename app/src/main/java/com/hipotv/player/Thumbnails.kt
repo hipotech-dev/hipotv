@@ -6,6 +6,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -23,6 +26,15 @@ private const val MAX_CACHE_BYTES = 150L * 1024 * 1024
 object ThumbnailStore {
     // Decoding video frames is heavy; TV boxes cannot do many at once.
     private val decoders = Semaphore(2)
+
+    /** Frames being decoded right now. A video that is about to start waits for these to finish, see [awaitIdle]. */
+    private val active = MutableStateFlow(0)
+
+    /** Returns when no thumbnail is being decoded. A decode in progress holds a hardware decoder the player may need. */
+    suspend fun awaitIdle() {
+        if (active.value == 0) return
+        active.first { it == 0 }
+    }
     /** Pictures that failed, with when. A failure expires, so a reconnected drive is tried again. */
     private val unreadable = ConcurrentHashMap<String, Long>()
     private const val RETRY_AFTER_MS = 120_000L
@@ -43,14 +55,25 @@ object ThumbnailStore {
         when {
             target.length() > 0 -> target
             unreadable[key]?.let { System.currentTimeMillis() - it < RETRY_AFTER_MS } == true -> null
-            else -> decoders.withPermit {
-                if (target.length() > 0) {
-                    target
-                } else {
-                    val made = create(context, video, target, if (large) WIDTH_LARGE else WIDTH)
-                    if (made == null) unreadable[key] = System.currentTimeMillis() else unreadable.remove(key)
-                    if (made != null && created.incrementAndGet() % TRIM_EVERY == 0) trim(context)
-                    made
+            else -> {
+                // A video that is starting comes first: no new frame is decoded until it is up. Nothing is marked
+                // unreadable for waiting, and no thread is held while waiting.
+                PlaybackPriority.awaitQuiet()
+                decoders.withPermit {
+                    PlaybackPriority.awaitQuiet()
+                    if (target.length() > 0) {
+                        target
+                    } else {
+                        active.update { it + 1 }
+                        try {
+                            val made = create(context, video, target, if (large) WIDTH_LARGE else WIDTH)
+                            if (made == null) unreadable[key] = System.currentTimeMillis() else unreadable.remove(key)
+                            if (made != null && created.incrementAndGet() % TRIM_EVERY == 0) trim(context)
+                            made
+                        } finally {
+                            active.update { it - 1 }
+                        }
+                    }
                 }
             }
         }

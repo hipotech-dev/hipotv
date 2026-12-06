@@ -65,7 +65,11 @@ class PlaybackManager(private val app: Application) {
 
     /** False after an explicit stop or exit: nothing may reconnect or start the service again by itself. */
     private var wantConnected = false
-    private val watchdog = LoadingWatchdog()
+    /**
+     * The service now recovers stuck loads by itself (see StallRecoveryPolicy) and reports when every step failed.
+     * This timer is only the backstop for a service that cannot report, so it waits longer than the whole ladder.
+     */
+    private val watchdog = LoadingWatchdog(limitMs = 40_000L)
     private val frameWatchdog = FirstFrameWatchdog()
 
     /** The one view that currently shows the video. Setting a new owner takes the surface from the old one. */
@@ -236,7 +240,8 @@ class PlaybackManager(private val app: Application) {
         }
         val base = PlaybackState.from(snapshot(c))
         val now = SystemClock.elapsedRealtime()
-        val stalled = watchdog.stalled(base.buffering, now)
+        val gaveUp = base.mediaId.isNotEmpty() && HipoPlaybackService.gaveUp.value == base.mediaId
+        val stalled = watchdog.stalled(base.buffering, now) || gaveUp
         // A picture is expected only while a view holds the surface; background playback draws nothing, and that is fine.
         val surfaceHeld = surface.current?.player != null
         val noPicture = frameWatchdog.missing(
@@ -291,6 +296,7 @@ class PlaybackManager(private val app: Application) {
         PlaybackLog.command(source, "retry", "stop + prepare + play at ${c.currentPosition}")
         watchdog.reset()
         frameWatchdog.reset()
+        HipoPlaybackService.userRetry()
         HipoPlaybackService.renderedFrame.value = null
         c.stop()
         c.prepare()
@@ -312,6 +318,7 @@ class PlaybackManager(private val app: Application) {
             else -> {
                 // Also the retry for a stalled load or an error: prepare() only acts when the player is idle.
                 PlaybackLog.command(source, "play", "state=${HipoPlaybackService.stateName(c.playbackState)}")
+                HipoPlaybackService.userRetry()
                 c.prepare(); c.play()
             }
         }

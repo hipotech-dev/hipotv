@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -23,6 +24,8 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.ListenableFuture
@@ -64,12 +67,80 @@ class HipoPlaybackService : MediaSessionService() {
         }
     }
 
+    /** Fixes a load that stops making progress by itself, step by step. See [StallRecoveryPolicy]. */
+    private val recovery = StallRecoveryPolicy()
+
+    private val watchTick = object : Runnable {
+        override fun run() {
+            watchLoading()
+            handler.postDelayed(this, WATCH_INTERVAL_MS)
+        }
+    }
+
+    private fun watchLoading() {
+        if (exiting || player.mediaItemCount == 0) {
+            PlaybackPriority.report(false, SystemClock.elapsedRealtime())
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val state = player.playbackState
+        val loading = player.playWhenReady && state == Player.STATE_BUFFERING
+        // Thumbnail and scan work waits while a video is starting.
+        PlaybackPriority.report(loading, now)
+        if (state == Player.STATE_READY) {
+            recovery.onHealthy()
+            if (gaveUp.value != null) gaveUp.value = null
+        }
+        val step = recovery.check(
+            id = player.currentMediaItem?.mediaId,
+            buffering = loading,
+            progressMarker = player.currentPosition + player.bufferedPosition,
+            nowMs = now,
+        ) ?: return
+        runRecovery(step)
+    }
+
+    /** Runs on the main thread, like every other use of [player]. */
+    private fun runRecovery(step: RecoveryStep) {
+        val item = player.currentMediaItem ?: return
+        val id = item.mediaId
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition.coerceAtLeast(0)
+        PlaybackLog.player("recovery", "$step media=$id pos=$position")
+        when (step) {
+            RecoveryStep.SWITCH_SOURCE -> {
+                item.localConfiguration?.uri?.toString()?.let { PlaybackSources.toggle(it) }
+                reopen(index, position)
+            }
+            RecoveryStep.RESTART_FROM_START -> reopen(index, 0)
+            RecoveryStep.SWITCH_AND_RESTART -> {
+                item.localConfiguration?.uri?.toString()?.let { PlaybackSources.toggle(it) }
+                reopen(index, 0)
+            }
+            RecoveryStep.GIVE_UP -> gaveUp.value = id
+        }
+    }
+
+    /** Closes the source and opens it again. stop() keeps the queue; prepare() clears an error and starts a new load. */
+    private fun reopen(index: Int, positionMs: Long) {
+        player.stop()
+        player.seekTo(index, positionMs)
+        player.prepare()
+        player.play()
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Decoder fallback retries with another decoder when the first one fails, instead of
         // dropping the picture and leaving only sound.
         val renderers = DefaultRenderersFactory(this).setEnableDecoderFallback(true)
+        // Files are read by their real path when one is readable, and through the content resolver otherwise
+        // (see PlaybackSources). A local read that fails is not worth three slow retries: the recovery ladder
+        // below tries the other way of reading instead.
+        val sources = DefaultMediaSourceFactory(PlaybackSources.dataSourceFactory(this))
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
         player = ExoPlayer.Builder(this, renderers)
+            .setMediaSourceFactory(sources)
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 true,
@@ -84,6 +155,7 @@ class HipoPlaybackService : MediaSessionService() {
         player.addListener(listener)
         player.addAnalyticsListener(diagnostics)
         instance = this
+        handler.postDelayed(watchTick, WATCH_INTERVAL_MS)
         PlaybackLog.player("service created")
         // The session wraps the player so every command that reaches it is logged with its source.
         session = MediaSession.Builder(this, LoggingPlayer(player))
@@ -121,6 +193,9 @@ class HipoPlaybackService : MediaSessionService() {
             forgetSavedQueue(prefs)
         }
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(watchTick)
+        PlaybackPriority.reset()
+        gaveUp.value = null
         player.pause()
         player.stop()
         player.clearMediaItems()
@@ -133,6 +208,9 @@ class HipoPlaybackService : MediaSessionService() {
         if (instance === this) instance = null
         if (!exiting) saveCurrent()
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(watchTick)
+        PlaybackPriority.reset()
+        gaveUp.value = null
         // Lets writes already queued finish; none can be added after this.
         queueWriter.shutdown()
         player.removeAnalyticsListener(diagnostics)
@@ -211,7 +289,15 @@ class HipoPlaybackService : MediaSessionService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            PlaybackLog.player("error", "${error.errorCodeName} media=${player.currentMediaItem?.mediaId} pos=${player.currentPosition}")
+            val id = player.currentMediaItem?.mediaId
+            val cause = error.cause?.let { " cause=${it::class.java.simpleName}: ${it.message}" }.orEmpty()
+            PlaybackLog.player("error", "${error.errorCodeName} media=$id pos=${player.currentPosition}$cause")
+            // A read error (file path refused, drive hiccup) gets the same ladder as a stall: the other way of
+            // reading the file, then from the start. Decoder and format errors are not read errors and are left alone.
+            if (error.errorCode in IO_ERROR_RANGE) {
+                val step = recovery.onError(id) ?: return
+                handler.post { if (!exiting && player.currentMediaItem?.mediaId == id) runRecovery(step) }
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -222,6 +308,11 @@ class HipoPlaybackService : MediaSessionService() {
         override fun onPlaybackStateChanged(state: Int) {
             PlaybackLog.player("state", "${stateName(state)} media=${player.currentMediaItem?.mediaId} pos=${player.currentPosition}")
             if (state == Player.STATE_ENDED) saveCurrent()
+            if (state == Player.STATE_READY) {
+                recovery.onHealthy()
+                if (gaveUp.value != null) gaveUp.value = null
+            }
+            PlaybackPriority.report(player.playWhenReady && state == Player.STATE_BUFFERING, SystemClock.elapsedRealtime())
         }
 
         // Save the video being left when playback moves on.
@@ -355,6 +446,19 @@ class HipoPlaybackService : MediaSessionService() {
          * plain flow carries it; [PlaybackManager] compares it with what is playing to find a missing picture.
          */
         internal val renderedFrame = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+        /** The media id that every recovery step failed for, or null. The screens turn it into "Still loading, press play". */
+        internal val gaveUp = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+        /** Playback errors in the IO range (2000 to 2999): the source could not be read. */
+        private val IO_ERROR_RANGE = 2000..2999
+        private const val WATCH_INTERVAL_MS = 1_000L
+
+        /** The user pressed Play to retry: the ladder starts again from its first step. */
+        internal fun userRetry() {
+            gaveUp.value = null
+            instance?.recovery?.reset()
+        }
 
         /** The queue as saved by earlier versions: ids, index and position in one string. Still read, never written again. */
         internal const val QUEUE_KEY = "queue"

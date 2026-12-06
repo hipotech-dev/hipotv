@@ -350,6 +350,8 @@ class ScanEngine(
     }
 
     private suspend fun safeVerify(entry: ScanEntry): Verdict = try {
+        // Probing opens the file with a media extractor. While a video is starting, the drive belongs to it.
+        PlaybackPriority.awaitQuiet()
         verifier.verify(entry)
     } catch (e: CancellationException) {
         throw e

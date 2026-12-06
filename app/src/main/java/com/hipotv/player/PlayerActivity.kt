@@ -274,6 +274,9 @@ class PlayerActivity : ComponentActivity() {
             }
             // A queue can hold thousands of videos; building their items is not work for the main thread.
             val items = withContext(Dispatchers.Default) { videos.map(HipoPlaybackService::mediaItem) }
+            // A thumbnail frame being decoded holds a hardware decoder and the drive. Let it finish (at most 2.5 s)
+            // before the player asks for the same things.
+            kotlinx.coroutines.withTimeoutOrNull(2_500) { ThumbnailStore.awaitIdle() }
             val position = videos[index].position
             fun begin(from: Long) {
                 c.shuffleModeEnabled = intent.getBooleanExtra(EXTRA_SHUFFLE, false) || prefs.getBoolean("shuffle", false)
