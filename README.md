@@ -2,7 +2,7 @@
 
 Your TV. Your Videos. Your Entertainment.
 
-Version 0.7.1. A work in progress that has not yet been verified on TV hardware.
+Version 0.8.0. A work in progress that has not yet been verified on TV hardware.
 
 ## Implemented
 - MediaStore and authorized-folder scanning, rescan on storage connect/remove
@@ -14,6 +14,11 @@ Version 0.7.1. A work in progress that has not yet been verified on TV hardware.
 - HipoTV branding; optional stable signing from GitHub secrets
 - File manager: browse internal and USB storage, new folder, rename, copy, move, delete,
   multi-select, sort, search, details, free space
+
+## Changes in 0.8.0 (in-app updates)
+- HipoTV looks for new versions on GitHub Releases, shows what is new, downloads the update, verifies its checksum, package, version and signing certificate, and opens Android's installer. Settings, Updates shows the status and a manual check. See `UPDATES.md`
+- Release tags (`v0.8.0`) now publish the **signed release APK**, its `.sha256` and `HipoTV-update.json`, and fail instead of publishing an unsigned build
+- New permissions: `INTERNET` (the app had none) and `REQUEST_INSTALL_PACKAGES`
 
 ## Changes in 0.7.0 (cinematic redesign)
 - Home: a large hero banner (last unfinished video, else newest unplayed, else a random pick) with Resume, Play from Beginning and Favorite. It follows the card the remote rests on
@@ -77,7 +82,7 @@ and `KEYSTORE_PASSWORD` (the password you typed). Back up `hipotv.p12` and never
 2. Open **Actions**, then the latest **Android build** run.
 3. Download the **HipoTV-debug** artifact and unzip it.
 
-Pushing a tag such as `v0.1.0` also publishes the debug APK under **Releases**.
+Pushing a tag such as `v0.8.1` publishes a signed release under **Releases**; the steps are in `UPDATES.md`.
 The release APK is installable only when the signing secrets are set.
 See **Signing** so that new builds can update the installed app.
 

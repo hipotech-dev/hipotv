@@ -12,6 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HIPO_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      # The app reads releases from the repository that built it, so a fork updates from itself.
+      HIPO_UPDATE_REPO: ${{ github.repository }}
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -19,16 +22,40 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - name: Restore signing key (skipped when no secret is set)
+
+      - name: Read the app version
+        run: |
+          name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
+          code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          [ -n "$name" ] && [ -n "$code" ] || { echo "::error::Could not read versionName/versionCode from app/build.gradle.kts"; exit 1; }
+          echo "APP_VERSION_NAME=$name" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=$code" >> "$GITHUB_ENV"
+
+      - name: Check the tag matches the app version (release tags only)
+        if: env.IS_RELEASE == 'true'
+        run: |
+          if [ "${GITHUB_REF_NAME#v}" != "$APP_VERSION_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match versionName $APP_VERSION_NAME in app/build.gradle.kts. Bump the version, commit, then tag again."
+            exit 1
+          fi
+
+      - name: Restore signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$HIPO_KEYSTORE_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hipotv.p12"
+            # Fail early, with a clear message, if the key or password is wrong. The password is read from the environment.
+            keytool -list -keystore "$RUNNER_TEMP/hipotv.p12" -storetype pkcs12 -storepass:env HIPO_KEYSTORE_PASSWORD -alias hipotv > /dev/null \
+              || { echo "::error::KEYSTORE_BASE64 / KEYSTORE_PASSWORD do not open a keystore with alias 'hipotv'. See UPDATES.md."; exit 1; }
             echo "HIPO_KEYSTORE=$RUNNER_TEMP/hipotv.p12" >> "$GITHUB_ENV"
+          elif [ "$IS_RELEASE" = "true" ]; then
+            echo "::error::Release builds need the signing key. Add the KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets (see UPDATES.md). Nothing was published."
+            exit 1
           else
             echo "::warning::No signing key secret. This APK cannot update an installed HipoTV."
           fi
+
       - name: Test and build APKs
         run: bash gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
       - uses: actions/upload-artifact@v4
@@ -41,10 +68,97 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
       - name: Lint
         run: bash gradlew lintDebug || { cat app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt; exit 1; }
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+
+      # ---- Release publishing: only for tags such as v0.8.0 ----
+      - name: Verify the release APK and write its checksum and manifest
+        if: env.IS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk "HipoTV-$GITHUB_REF_NAME-debug.apk"
-          gh release create "$GITHUB_REF_NAME" HipoTV-*.apk --generate-notes
+          set -euo pipefail
+          src=app/build/outputs/apk/release/app-release.apk
+          [ -f "$src" ] || { echo "::error::$src was not built (is it unsigned?)"; ls app/build/outputs/apk/release; exit 1; }
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+
+          # 1. The APK must carry a valid signature, from the key restored above.
+          "$BT/apksigner" verify --verbose --print-certs "$src" | tee "$RUNNER_TEMP/cert.txt"
+          cert=$(grep -m1 -oP 'certificate SHA-256 digest: \K[0-9a-f]{64}' "$RUNNER_TEMP/cert.txt")
+          [ -n "$cert" ] || { echo "::error::No signing certificate found in the APK"; exit 1; }
+
+          # 2. Read the facts from the APK itself, never from the build script.
+          badging=$("$BT/aapt2" dump badging "$src")
+          pkg=$(echo "$badging" | grep -m1 -oP "^package: name='\K[^']+")
+          code=$(echo "$badging" | grep -m1 -oP "versionCode='\K[0-9]+")
+          name=$(echo "$badging" | grep -m1 -oP "versionName='\K[^']+")
+          minsdk=$(echo "$badging" | grep -m1 -oP "^sdkVersion:'\K[0-9]+")
+          [ "$pkg" = "com.hipotv.player" ] || { echo "::error::Unexpected package $pkg"; exit 1; }
+          [ "$code" = "$APP_VERSION_CODE" ] && [ "$name" = "$APP_VERSION_NAME" ] || { echo "::error::APK says $name ($code), build script says $APP_VERSION_NAME ($APP_VERSION_CODE)"; exit 1; }
+          if echo "$badging" | grep -q "application-debuggable"; then echo "::error::The release APK is debuggable"; exit 1; fi
+
+          # 3. The new versionCode must be higher, and the signing key the same, as the previous release.
+          prev=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$prev" ] && [ "$prev" != "$GITHUB_REF_NAME" ]; then
+            mkdir -p "$RUNNER_TEMP/prev"
+            if gh release download "$prev" -p HipoTV-update.json -D "$RUNNER_TEMP/prev" 2>/dev/null; then
+              prev_code=$(jq -r .versionCode "$RUNNER_TEMP/prev/HipoTV-update.json")
+              prev_cert=$(jq -r '.certSha256 // empty' "$RUNNER_TEMP/prev/HipoTV-update.json")
+              [ "$code" -gt "$prev_code" ] || { echo "::error::versionCode $code is not higher than $prev_code ($prev). Installed apps would never see this update."; exit 1; }
+              if [ -n "$prev_cert" ] && [ "$cert" != "$prev_cert" ]; then
+                echo "::error::The signing certificate differs from $prev. Installed apps would refuse this update. See UPDATES.md."; exit 1
+              fi
+            else
+              echo "::warning::Previous release $prev has no HipoTV-update.json (first updater release); version and key continuity not checked."
+            fi
+          fi
+
+          # 4. Checksum and manifest, next to the APK.
+          apk="HipoTV-$GITHUB_REF_NAME.apk"
+          cp "$src" "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          sha=$(cut -d' ' -f1 "$apk.sha256")
+          size=$(stat -c %s "$apk")
+          jq -n --arg pkg "$pkg" --arg code "$code" --arg name "$name" --arg min "$minsdk" \
+                --arg apk "$apk" --arg size "$size" --arg sha "$sha" --arg cert "$cert" \
+            '{schema:1, packageName:$pkg, versionCode:($code|tonumber), versionName:$name, minSdk:($min|tonumber),
+              apk:{name:$apk, size:($size|tonumber), sha256:$sha}, certSha256:$cert}' > HipoTV-update.json
+          cat HipoTV-update.json
+          echo "RELEASE_APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Publish the GitHub Release
+        if: env.IS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=(--verify-tag --title "HipoTV $APP_VERSION_NAME")
+          case "$APP_VERSION_NAME" in *-*) kind=(--prerelease) ;; *) kind=(--latest) ;; esac
+          if [ -f "release-notes/$GITHUB_REF_NAME.md" ]; then
+            flags+=(--notes-file "release-notes/$GITHUB_REF_NAME.md")
+          else
+            flags+=(--generate-notes)
+          fi
+          # Create as a draft, upload everything, then publish, so installed apps never see a release without its files.
+          gh release create "$GITHUB_REF_NAME" "$RELEASE_APK" "$RELEASE_APK.sha256" HipoTV-update.json --draft "${flags[@]}"
+          gh release edit "$GITHUB_REF_NAME" --draft=false "${kind[@]}"
+
+      - name: Check the published release the way the app will
+        if: env.IS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/check"
+          gh release download "$GITHUB_REF_NAME" -D "$RUNNER_TEMP/check"
+          cd "$RUNNER_TEMP/check"
+          want=$(jq -r .apk.sha256 HipoTV-update.json)
+          got=$(sha256sum "$RELEASE_APK" | cut -d' ' -f1)
+          [ "$want" = "$got" ] || { echo "::error::Published APK does not match the manifest checksum"; exit 1; }
+          case "$APP_VERSION_NAME" in
+            *-*) echo "Prerelease: apps on the stable channel will ignore it, as intended." ;;
+            *)
+              gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                | jq -e --arg t "$GITHUB_REF_NAME" '.tag_name == $t and ([.assets[].name] | index("HipoTV-update.json") != null)' > /dev/null \
+                || { echo "::error::releases/latest is not this release"; exit 1; }
+              ;;
+          esac
+          echo "Release $GITHUB_REF_NAME is published and consistent."

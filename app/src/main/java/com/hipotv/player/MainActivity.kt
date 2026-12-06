@@ -20,6 +20,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model: MainViewModel by viewModels()
@@ -58,6 +62,33 @@ class MainActivity : ComponentActivity() {
         FileOps(this, model, ::toast) { sender, action ->
             afterConsent = action
             consent.launch(IntentSenderRequest.Builder(sender).build())
+        }
+    }
+
+    private val updates get() = (application as HipoApp).updates
+
+    /** Android's installer answers here. A cancelled installation leaves the verified update ready to retry. */
+    private val installer = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        updates.onInstallResult(it.resultCode)
+    }
+
+    private fun launchInstaller(request: InstallRequest) {
+        try {
+            installer.launch(request.primary)
+            return
+        } catch (e: ActivityNotFoundException) {
+            Log.w("HipoTV", "No installer for ACTION_INSTALL_PACKAGE; trying ACTION_VIEW", e)
+        } catch (e: SecurityException) {
+            Log.w("HipoTV", "Installer refused the update file", e)
+        }
+        try {
+            startActivity(request.fallback)
+        } catch (e: ActivityNotFoundException) {
+            updates.onInstallLaunchFailed(UpdateError.NO_INSTALLER)
+            toast(UpdateError.NO_INSTALLER.userMessage)
+        } catch (e: SecurityException) {
+            updates.onInstallLaunchFailed(UpdateError.INSTALL_FAILED)
+            toast(UpdateError.INSTALL_FAILED.userMessage)
         }
     }
 
@@ -104,7 +135,13 @@ class MainActivity : ComponentActivity() {
             addDataScheme("file")
         }
         ContextCompat.registerReceiver(this, storageReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        // The system installer can only be opened from a visible activity, so this one listens while it is in front.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { updates.installRequests.collect { launchInstaller(it) } }
+        }
         if (savedInstanceState == null) {
+            updates.justUpdatedTo?.let { toast("HipoTV updated to version $it") }
+            updates.onLaunch()
             if (model.scanner.hasPermission()) {
                 if (HipoSettings.autoScan.value) model.scan()
             } else {
@@ -169,11 +206,18 @@ class MainActivity : ComponentActivity() {
         // Attach the mini-player to a session that may already be playing (started earlier, or by a media
         // button). Idempotent: it never starts a second player.
         (application as HipoApp).playback.connect()
+        updates.foreground = true
+    }
+
+    override fun onStop() {
+        updates.foreground = false
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
         resumes.intValue++
+        updates.onResumed()
     }
 
     override fun onDestroy() {

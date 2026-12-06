@@ -15,6 +15,9 @@ class HipoApp : Application() {
     /** Outlives activities so playback progress is saved even while one is closing. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Checks GitHub Releases for a newer HipoTV. It never touches [playback]; it only asks whether it is playing. */
+    internal val updates by lazy { UpdateManager(this, scope) { playback.state.value.playing } }
+
     override fun onCreate() {
         super.onCreate()
         HipoSettings.init(this)

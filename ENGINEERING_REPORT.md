@@ -65,3 +65,18 @@ migrations and the workflow are untouched.
 5. Previews on every grid, fast scrolling, sound on/off, with a video playing in the mini-player, at 720p/1080p/4K.
 6. Hearts visible and hold-OK toggling on Hero, All Videos, Continue, Recent, History, Search, Playlists.
 7. Pull the USB drive during Loading: retry message within 15 s; play retries.
+
+## 0.8.0 in-app updates (versionCode 10)
+New: `UpdateRules.kt`, `UpdateJson.kt`, `UpdateState.kt` (pure, no Android types), `UpdateRepository.kt`,
+`UpdateDownloader.kt`, `UpdateInstaller.kt`, `UpdateManager.kt`, `UpdateUi.kt`, `res/xml/update_file_paths.xml`,
+`UPDATES.md`, `release-notes/v0.8.0.md`, tests `UpdateRulesTest.kt` and `UpdateStatusTest.kt`.
+Modified: `HipoApp.kt`, `MainActivity.kt`, `HipoScreen.kt` (one line hosting the update card), `Settings.kt`,
+`SettingsScreen.kt` (UPDATES group), `AndroidManifest.xml` (INTERNET, REQUEST_INSTALL_PACKAGES, FileProvider),
+`app/build.gradle.kts` (UPDATE_REPO build field, 0.8.0 / 10), `.github/workflows/android-build.yml`.
+Not touched: playback service, media session, scanner, file manager, Room.
+- Ran and passed (JVM, 39): version comparison, release/manifest validation, download-URL trust, checksum, package,
+  signature and downgrade gate, reminder and throttle rules, release-note cleaning, JSON reader, status wording, and a
+  parse of the manifest the workflow's `jq` step wrote in a dry run.
+- Type-checked only: the Android-facing update classes, compiled against hand-written stubs of the Android APIs.
+- Written, not compiled or run: the Compose UI, Settings rows, MainActivity wiring and the workflow on GitHub.
+- Not run anywhere: a real download, a real install, a real signed release, TV remote navigation. See UPDATES.md.
