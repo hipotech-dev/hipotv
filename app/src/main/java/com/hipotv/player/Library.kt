@@ -10,6 +10,44 @@ enum class HeroReason { RESUME, LAST_PLAYED, NEW, RECOMMENDED }
 
 data class HeroPick(val video: Video, val reason: HeroReason)
 
+/**
+ * Everything the screens derive from the stored rows, computed once per database change instead of once per
+ * screen per recomposition. Built on a background dispatcher by [MainViewModel.library]; the screens only read it.
+ * Not a data class on purpose: comparing two of these would walk every list, and a new one is always a change.
+ */
+class LibraryView(
+    /** Available, usable videos in database order (name, case-insensitive). */
+    val all: List<Video>,
+    val byId: Map<String, Video>,
+    val continueWatching: List<Video>,
+    val history: List<Video>,
+    val recentlyAdded: List<Video>,
+    val favorites: List<Video>,
+    val internal: List<Video>,
+    val external: List<Video>,
+    val playlists: List<AutoPlaylist>,
+) {
+    companion object {
+        val EMPTY = build(emptyList())
+
+        /** [stored] is every row, including unavailable and rejected ones. */
+        fun build(stored: List<Video>): LibraryView {
+            val all = Library.active(stored)
+            return LibraryView(
+                all = all,
+                byId = all.associateBy { it.id },
+                continueWatching = Library.continueWatching(all),
+                history = Library.history(all),
+                recentlyAdded = Library.recentlyAdded(all),
+                favorites = Library.favorites(all),
+                internal = Library.internal(all),
+                external = Library.external(all),
+                playlists = Library.playlists(all),
+            )
+        }
+    }
+}
+
 object Library {
     private const val LONG_MS = 20 * 60_000L
     private const val SHORT_MS = 5 * 60_000L

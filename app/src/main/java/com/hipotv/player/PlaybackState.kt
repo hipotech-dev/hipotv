@@ -53,7 +53,16 @@ data class PlaybackState(
     val connection: Connection = Connection.CONNECTED,
     /** Loading has lasted too long. The screen shows a retry instead of "Loading" for ever. */
     val loadingStalled: Boolean = false,
+    /** Playing with a picture expected, but no frame was ever drawn. See [FirstFrameWatchdog]. */
+    val pictureMissing: Boolean = false,
 ) {
+    /**
+     * What a play/pause button shows. One rule for every screen: playing, and not stuck loading. The full-screen
+     * player used to read the raw player instead, so after an error it could show "playing" while the mini-player
+     * showed "paused".
+     */
+    val showsPlaying: Boolean get() = playing && !loadingStalled && !pictureMissing
+
     /** "Loading" is only shown while it is believed. After the time limit it becomes a recoverable error. */
     val loading: Boolean get() = active && buffering && !loadingStalled && error == null
 
@@ -84,6 +93,7 @@ data class PlaybackState(
             !active -> if (connection == Connection.FAILED) "Cannot reach the player. Please try again." else null
             error != null -> "Cannot play this video ($error). Press play to try again."
             audioOnlyFallback -> "This device cannot decode the picture of this video. Only the sound is playing."
+            pictureMissing -> "The picture is not showing although the sound is playing. Press play to restart the video."
             loadingStalled -> "Still loading. The file may be unavailable. Press play to try again."
             connection != Connection.CONNECTED -> "Reconnecting to the player..."
             else -> null

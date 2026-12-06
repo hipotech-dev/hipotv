@@ -66,6 +66,7 @@ class PlaybackManager(private val app: Application) {
     /** False after an explicit stop or exit: nothing may reconnect or start the service again by itself. */
     private var wantConnected = false
     private val watchdog = LoadingWatchdog()
+    private val frameWatchdog = FirstFrameWatchdog()
 
     /** The one view that currently shows the video. Setting a new owner takes the surface from the old one. */
     private val surface = SurfaceOwner<PlayerView>()
@@ -178,6 +179,9 @@ class PlaybackManager(private val app: Application) {
     fun attach(view: PlayerView) {
         val previous = surface.acquire(view)
         previous?.player = null
+        // A new surface must show its own first frame; a frame drawn on the old one proves nothing about this one.
+        HipoPlaybackService.renderedFrame.value = null
+        frameWatchdog.reset()
         view.player = controller?.takeIf { it.isConnected }
         logSurfaceOnce(view)
         PlaybackLog.ui(
@@ -231,8 +235,20 @@ class PlaybackManager(private val app: Application) {
             return
         }
         val base = PlaybackState.from(snapshot(c))
-        val stalled = watchdog.stalled(base.buffering, SystemClock.elapsedRealtime())
-        _state.value = base.copy(connection = _connection.value, loadingStalled = stalled)
+        val now = SystemClock.elapsedRealtime()
+        val stalled = watchdog.stalled(base.buffering, now)
+        // A picture is expected only while a view holds the surface; background playback draws nothing, and that is fine.
+        val surfaceHeld = surface.current?.player != null
+        val noPicture = frameWatchdog.missing(
+            mediaId = base.mediaId,
+            shouldShowPicture = base.playing && !base.buffering && base.hasVideoTrack && base.videoSelected && surfaceHeld,
+            frameRenderedFor = HipoPlaybackService.renderedFrame.value,
+            nowMs = now,
+        )
+        if (noPicture && !_state.value.pictureMissing) {
+            PlaybackLog.ui("playback", "no picture", "media=${base.mediaId} playing with a video track selected but no frame rendered")
+        }
+        _state.value = base.copy(connection = _connection.value, loadingStalled = stalled, pictureMissing = noPicture)
     }
 
     private fun snapshot(p: Player): PlayerSnapshot {
@@ -264,7 +280,7 @@ class PlaybackManager(private val app: Application) {
     /** True when the session is idle, finished, failed or stuck loading: not something to attach to. */
     fun isUnhealthy(c: Player): Boolean =
         c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED ||
-            c.playerError != null || _state.value.loadingStalled
+            c.playerError != null || _state.value.loadingStalled || _state.value.pictureMissing
 
     /**
      * A real retry for a failed or stuck load. prepare() alone does nothing on a player that is already
@@ -274,6 +290,8 @@ class PlaybackManager(private val app: Application) {
         val c = controller?.takeIf { it.isConnected } ?: return
         PlaybackLog.command(source, "retry", "stop + prepare + play at ${c.currentPosition}")
         watchdog.reset()
+        frameWatchdog.reset()
+        HipoPlaybackService.renderedFrame.value = null
         c.stop()
         c.prepare()
         c.play()
@@ -286,7 +304,7 @@ class PlaybackManager(private val app: Application) {
                 PlaybackLog.command(source, "seekTo", "0 (restart after end)")
                 c.seekTo(0); c.play()
             }
-            c.playerError != null || _state.value.loadingStalled -> retry(source)
+            c.playerError != null || _state.value.loadingStalled || _state.value.pictureMissing -> retry(source)
             c.playWhenReady && c.playerError == null -> {
                 PlaybackLog.command(source, "pause", "user toggle")
                 c.pause()

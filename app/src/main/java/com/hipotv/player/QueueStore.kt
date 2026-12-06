@@ -19,7 +19,35 @@ object QueueStore {
         if (lines.size < 3) return null
         val index = lines[0].toIntOrNull() ?: return null
         val position = lines[1].toLongOrNull() ?: return null
-        val ids = runCatching { lines.drop(2).map { URLDecoder.decode(it, "UTF-8") } }.getOrNull() ?: return null
+        val ids = decodeIdLines(lines.drop(2)) ?: return null
+        return validated(ids, index, position)
+    }
+
+    /*
+     * Split form. The list of ids can hold the whole library and changes only when the queue does; the index
+     * and position change every few seconds. Saving them apart means a position update writes a few bytes
+     * instead of re-encoding and rewriting the entire queue.
+     */
+
+    fun encodeIds(ids: List<String>): String = ids.joinToString("\n") { URLEncoder.encode(it, "UTF-8") }
+
+    fun encodeState(index: Int, positionMs: Long): String = "$index\n$positionMs"
+
+    /** Null for anything missing, damaged or inconsistent. Never throws. */
+    fun decodeSplit(idsText: String?, stateText: String?): SavedQueue? {
+        if (idsText.isNullOrEmpty() || stateText.isNullOrEmpty()) return null
+        val state = stateText.split('\n')
+        if (state.size != 2) return null
+        val index = state[0].toIntOrNull() ?: return null
+        val position = state[1].toLongOrNull() ?: return null
+        val ids = decodeIdLines(idsText.split('\n')) ?: return null
+        return validated(ids, index, position)
+    }
+
+    private fun decodeIdLines(lines: List<String>): List<String>? =
+        runCatching { lines.map { URLDecoder.decode(it, "UTF-8") } }.getOrNull()
+
+    private fun validated(ids: List<String>, index: Int, position: Long): SavedQueue? {
         if (ids.any { it.isEmpty() } || index !in ids.indices || position < 0) return null
         return SavedQueue(ids, index, position)
     }

@@ -47,7 +47,7 @@ private class HomeRow(val key: String, val title: String, val section: Section?,
  */
 @Composable
 internal fun Home(
-    all: List<Video>,
+    view: LibraryView,
     scanning: Boolean,
     listState: LazyListState,
     seed: Long,
@@ -65,13 +65,15 @@ internal fun Home(
     openCustom: (Long) -> Unit,
     openAuto: (String) -> Unit,
 ) {
+    val all = view.all
     val context = LocalContext.current
     val compact = isCompact()
     val cardWidth = rowCardWidth()
     val heroHeight = (LocalConfiguration.current.screenHeightDp * if (compact) 0.34f else 0.40f).dp
-    val drives = remember(all, scanning) { removableDrives(context) }
-    val rows = remember(all, seed) {
-        val resuming = Library.continueWatching(all)
+    // A storage-manager query: ask when a scan starts or ends or the count changes, not on every progress write.
+    val drives = remember(scanning, all.size) { removableDrives(context) }
+    val rows = remember(view, seed) {
+        val resuming = view.continueWatching
         val resumingIds = resuming.map { it.id }.toSet()
         listOf(
             HomeRow("continue", "Continue Watching", Section.CONTINUE, resuming),
@@ -81,15 +83,15 @@ internal fun Home(
                 null,
                 Library.featured(all.filter { it.id !in resumingIds }, Random(seed)),
             ),
-            HomeRow("history", "Recently Played", Section.HISTORY, Library.history(all)),
-            HomeRow("recent", "Recently Added", Section.RECENT, Library.recentlyAdded(all)),
-            HomeRow("favorites", "Favorites", Section.FAVORITES, Library.favorites(all)),
-            HomeRow("internal", "Internal Storage", Section.INTERNAL, Library.internal(all)),
-            HomeRow("external", "External Storage", Section.EXTERNAL, Library.external(all)),
+            HomeRow("history", "Recently Played", Section.HISTORY, view.history),
+            HomeRow("recent", "Recently Added", Section.RECENT, view.recentlyAdded),
+            HomeRow("favorites", "Favorites", Section.FAVORITES, view.favorites),
+            HomeRow("internal", "Internal Storage", Section.INTERNAL, view.internal),
+            HomeRow("external", "External Storage", Section.EXTERNAL, view.external),
         ).filter { it.videos.isNotEmpty() }
     }
-    val playlists = remember(all) { Library.playlists(all) }
-    val byId = remember(all) { all.associateBy { it.id } }
+    val playlists = view.playlists
+    val byId = view.byId
     val usb = when {
         drives == null -> "USB status unavailable"
         drives.isEmpty() -> "No USB or SD storage"
@@ -162,8 +164,8 @@ internal fun Home(
         // Technical details stay at the very bottom, out of the way of the pictures.
         item(key = "status") {
             Text(
-                "${all.size} videos  •  ${Library.internal(all).size} internal  •  " +
-                    "${Library.external(all).size} external  •  $usb",
+                "${all.size} videos  •  ${view.internal.size} internal  •  " +
+                    "${view.external.size} external  •  $usb",
                 color = Faint,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)

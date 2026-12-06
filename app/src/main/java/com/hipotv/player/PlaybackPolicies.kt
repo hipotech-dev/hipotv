@@ -67,6 +67,45 @@ internal class LoadingWatchdog(private val limitMs: Long = LIMIT_MS) {
     }
 }
 
+/**
+ * Sound without a picture. The player can be READY and playing, with a video track selected and a surface
+ * attached, and still never draw a frame: a decoder that started but outputs nothing, or a surface that lost
+ * its owner during a hand-over. Nothing reports that as an error, so it looks like audio-only playback.
+ * This turns "no first frame for [limitMs] while a picture should be showing" into a state the screens can show.
+ */
+internal class FirstFrameWatchdog(private val limitMs: Long = LIMIT_MS) {
+    private var since: Long? = null
+    private var watching: String? = null
+
+    fun reset() {
+        since = null
+        watching = null
+    }
+
+    /**
+     * @param shouldShowPicture playing, not buffering, a video track selected, and a view holding the surface.
+     * Without a surface nothing can be drawn, so the clock does not run (background playback is not a fault).
+     * @param frameRenderedFor the media id whose first frame reached a surface, or null.
+     */
+    fun missing(mediaId: String?, shouldShowPicture: Boolean, frameRenderedFor: String?, nowMs: Long): Boolean {
+        if (mediaId.isNullOrEmpty() || !shouldShowPicture || frameRenderedFor == mediaId) {
+            since = null
+            return false
+        }
+        if (watching != mediaId) {
+            watching = mediaId
+            since = null
+        }
+        val start = since ?: nowMs.also { since = it }
+        return nowMs - start >= limitMs
+    }
+
+    companion object {
+        /** Five seconds of READY and playing with no frame is not a slow start; the first frame normally takes well under one. */
+        const val LIMIT_MS = 5_000L
+    }
+}
+
 /** Whether the UI is talking to the playback session. A screen that is not connected must say so, not show Loading. */
 enum class Connection { DISCONNECTED, CONNECTING, CONNECTED, FAILED }
 

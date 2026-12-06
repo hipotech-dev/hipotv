@@ -2,6 +2,7 @@ package com.hipotv.player
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -14,8 +15,14 @@ import java.io.IOException
 private class FakeSink : LibrarySink {
     val written = LinkedHashMap<String, Video>()
     var missing: List<String> = emptyList()
+    val relinked = mutableListOf<Pair<String, String>>()
+    var failRelink = false
     override suspend fun apply(batch: List<Video>) { batch.forEach { written[it.id] = it } }
     override suspend fun markMissing(ids: List<String>) { missing = ids }
+    override suspend fun relink(oldId: String, newId: String) {
+        if (failRelink) throw IOException("database busy")
+        relinked += oldId to newId
+    }
 }
 
 private class FakeVerifier(val results: Map<String, Verdict> = emptyMap(), val onVerify: () -> Unit = {}) : MediaVerifier {
@@ -240,5 +247,204 @@ class ScanEngineTest {
     @Test fun summaryReportsSkippedAndDuration() {
         val s = ScanStats(examined = 10, valid = 6, incompatible = 1, invalid = 3, unreadable = 0, elapsedMs = 12_000).summary()
         assertTrue(s, s.contains("7 videos") && s.contains("3 files skipped") && s.contains("12 s"))
+    }
+
+    // ---- rename and move detection ----
+
+    @Test fun renamedFileIsRelinkedNotDeleted() {
+        val first = FakeSink()
+        run(FakeVerifier(), emptyMap(), first, source("primary", entry("a.mp4")))
+        val sink = FakeSink()
+        val stats = run(FakeVerifier(), first.written, sink, source("primary", entry("b.mp4")))
+        assertEquals(listOf(entry("a.mp4").id to entry("b.mp4").id), sink.relinked)
+        assertTrue("a relinked file is not also marked missing", sink.missing.isEmpty())
+        assertEquals(1, stats.moved)
+        assertEquals(0, stats.removed)
+        assertTrue(stats.summary().contains("1 moved or renamed"))
+    }
+
+    @Test fun movedToAnotherFolderIsRelinked() {
+        val first = FakeSink()
+        run(FakeVerifier(), emptyMap(), first, source("primary", entry("a.mp4")))
+        val moved = entry("a.mp4").copy(id = Rules.videoId("primary", "Archive/a.mp4"), folder = "Archive")
+        val sink = FakeSink()
+        run(FakeVerifier(), first.written, sink, source("primary", moved))
+        assertEquals(listOf(entry("a.mp4").id to moved.id), sink.relinked)
+    }
+
+    @Test fun differentFileWithSameSizeButOtherTimestampIsNotRelinked() {
+        val first = FakeSink()
+        run(FakeVerifier(), emptyMap(), first, source("primary", entry("a.mp4")))
+        val sink = FakeSink()
+        run(FakeVerifier(), first.written, sink, source("primary", entry("b.mp4", modified = 9_000_000)))
+        assertTrue(sink.relinked.isEmpty())
+        assertEquals(listOf(entry("a.mp4").id), sink.missing)
+    }
+
+    @Test fun ambiguousMatchesAreNeverRelinked() {
+        val first = FakeSink()
+        run(FakeVerifier(), emptyMap(), first, source("primary", entry("a.mp4"), entry("c.mp4")))
+        val sink = FakeSink()
+        run(FakeVerifier(), first.written, sink, source("primary", entry("b.mp4"), entry("d.mp4")))
+        assertTrue("two candidates share one fingerprint: guessing could attach the wrong history", sink.relinked.isEmpty())
+        assertEquals(setOf(entry("a.mp4").id, entry("c.mp4").id), sink.missing.toSet())
+    }
+
+    @Test fun filesWithoutTimestampAreNeverMatched() {
+        val first = FakeSink()
+        run(FakeVerifier(), emptyMap(), first, source("primary", entry("a.mp4", modified = 0)))
+        val sink = FakeSink()
+        run(FakeVerifier(), first.written, sink, source("primary", entry("b.mp4", modified = 0)))
+        assertTrue(sink.relinked.isEmpty())
+    }
+
+    @Test fun failedRelinkFallsBackToMissingAndKeepsTheOldRow() {
+        val first = FakeSink()
+        run(FakeVerifier(), emptyMap(), first, source("primary", entry("a.mp4")))
+        val sink = FakeSink().apply { failRelink = true }
+        val stats = run(FakeVerifier(), first.written, sink, source("primary", entry("b.mp4")))
+        assertEquals(listOf(entry("a.mp4").id), sink.missing)
+        assertEquals(0, stats.moved)
+    }
+
+    @Test fun nothingIsRelinkedFromAVolumeThatDidNotFinish() {
+        val first = FakeSink()
+        run(FakeVerifier(), emptyMap(), first, source("usb", entry("a.mp4", "usb")))
+        val dying = ScanSource("USB", setOf("usb")) { sequence { yield(entry("b.mp4", "usb")); throw IOException("gone") } }
+        val sink = FakeSink()
+        run(FakeVerifier(), first.written, sink, dying)
+        assertTrue(sink.relinked.isEmpty())
+        assertTrue(sink.missing.isEmpty())
+    }
+
+    @Test fun matcherUsesSecondsSoMediaStoreAndFolderTimesAgree() {
+        val old = Video("p|a.mp4", "a.mp4", "u", "p", "f", 100, 0, 0, validation = 1, modifiedAt = 5_000)
+        val new = Video("p|b.mp4", "b.mp4", "u", "p", "f", 100, 0, 0, validation = 1, modifiedAt = 5_432)
+        assertEquals(1, RenameMatcher.match(listOf(old), listOf(new)).size)
+    }
+
+    @Test fun matcherRejectsAContradictoryDuration() {
+        val old = Video("p|a.mp4", "a.mp4", "u", "p", "f", 100, 60_000, 0, validation = 1, modifiedAt = 5_000)
+        val new = Video("p|b.mp4", "b.mp4", "u", "p", "f", 100, 90_000, 0, validation = 1, modifiedAt = 5_000)
+        assertTrue(RenameMatcher.match(listOf(old), listOf(new)).isEmpty())
+    }
+
+    // ---- bounded verification ----
+
+    private class SlowVerifier(val delays: (String) -> Long = { 5L }) : MediaVerifier {
+        var active = 0
+        var maxActive = 0
+        override suspend fun verify(entry: ScanEntry): Verdict {
+            active++
+            maxActive = maxOf(maxActive, active)
+            try {
+                delay(delays(entry.name))
+            } finally {
+                active--
+            }
+            return Verdict(Validation.VALID, "video/mp4", "mp4", "video/avc", 1280, 720, 60_000)
+        }
+    }
+
+    @Test fun verificationRunsInParallelButNeverAboveTheWorkerLimit() {
+        val verifier = SlowVerifier()
+        val entries = (1..30).map { entry("n$it.mp4", size = 100L + it) }
+        val sink = FakeSink()
+        val stats = runBlocking { ScanEngine(verifier, batchSize = 100, workers = 3).run(listOf(source("primary", *entries.toTypedArray())), emptyMap(), sink) }
+        assertEquals(30, stats.valid)
+        assertTrue("expected overlap, saw ${verifier.maxActive}", verifier.maxActive > 1)
+        assertTrue("limit is 3, saw ${verifier.maxActive}", verifier.maxActive <= 3)
+    }
+
+    @Test fun oneWorkerNeverOverlaps() {
+        val verifier = SlowVerifier()
+        val entries = (1..10).map { entry("n$it.mp4", size = 100L + it) }
+        runBlocking { ScanEngine(verifier, workers = 1).run(listOf(source("primary", *entries.toTypedArray())), emptyMap(), FakeSink()) }
+        assertEquals(1, verifier.maxActive)
+    }
+
+    @Test fun resultsAreWrittenInDiscoveryOrderWhateverFinishesFirst() {
+        // The first files are the slowest, so they finish last.
+        val verifier = SlowVerifier { name -> if (name == "n1.mp4") 40L else if (name == "n2.mp4") 20L else 1L }
+        val entries = (1..8).map { entry("n$it.mp4", size = 100L + it) }
+        val sink = FakeSink()
+        runBlocking { ScanEngine(verifier, batchSize = 100, workers = 4).run(listOf(source("primary", *entries.toTypedArray())), emptyMap(), sink) }
+        assertEquals(entries.map { it.id }, sink.written.keys.toList())
+    }
+
+    @Test fun sameResultsWhateverTheWorkerCount() {
+        val entries = (1..25).map { entry("n$it.mp4", size = 100L + it) }
+        fun scan(workers: Int): Map<String, Int> {
+            val sink = FakeSink()
+            runBlocking { ScanEngine(FakeVerifier(), batchSize = 7, workers = workers).run(listOf(source("primary", *entries.toTypedArray())), emptyMap(), sink) }
+            return sink.written.mapValues { it.value.validation }
+        }
+        assertEquals(scan(1), scan(6))
+    }
+
+    @Test fun progressIsThrottledNotPerFile() {
+        val calls = mutableListOf<ScanProgress>()
+        val entries = (1..200).map { entry("n$it.mp4", size = 100L + it) }
+        runBlocking {
+            ScanEngine(FakeVerifier(), clock = { 0L }).run(listOf(source("primary", *entries.toTypedArray())), emptyMap(), FakeSink()) { calls += it }
+        }
+        assertTrue("saw ${calls.size} progress updates for 200 files", calls.size <= 6)
+        assertEquals(ScanPhase.DONE, calls.last().phase)
+    }
+
+    @Test fun largeLibraryOfUnchangedFilesNeverCallsTheVerifier() {
+        val entries = (1..5_000).map { entry("n$it.mp4", size = 100L + it) }
+        val first = FakeSink()
+        runBlocking { ScanEngine(FakeVerifier(), batchSize = 500).run(listOf(source("primary", *entries.toTypedArray())), emptyMap(), first) }
+        val verifier = FakeVerifier()
+        val stats = runBlocking { ScanEngine(verifier, batchSize = 500).run(listOf(source("primary", *entries.toTypedArray())), first.written, FakeSink()) }
+        assertTrue(verifier.calls.isEmpty())
+        assertEquals(5_000, stats.unchanged)
+    }
+}
+
+class ScanCoalescerTest {
+    @Test fun firstRequestStartsAScan() {
+        assertTrue(ScanCoalescer().request())
+    }
+
+    @Test fun requestsDuringAScanDoNotStartAnother() {
+        val c = ScanCoalescer()
+        assertTrue(c.request())
+        repeat(5) { assertFalse(c.request()) }
+        assertTrue(c.isRunning)
+    }
+
+    @Test fun manyQueuedRequestsBecomeExactlyOneFollowUp() {
+        val c = ScanCoalescer()
+        c.request()
+        repeat(5) { c.request() }
+        assertTrue("one follow-up scan", c.finished(cancelled = false))
+        assertFalse("and no more after that", c.finished(cancelled = false))
+        assertFalse(c.isRunning)
+    }
+
+    @Test fun noRequestMeansNoFollowUp() {
+        val c = ScanCoalescer()
+        c.request()
+        assertFalse(c.finished(cancelled = false))
+        assertTrue("idle again, so the next request starts normally", c.request())
+    }
+
+    @Test fun cancellingDropsTheQueueAndNeverChains() {
+        val c = ScanCoalescer()
+        c.request()
+        c.request()
+        c.cancel()
+        assertFalse(c.finished(cancelled = true))
+        assertTrue(c.request())
+    }
+
+    @Test fun aCancelledScanDoesNotChainEvenIfSomethingWasQueued() {
+        val c = ScanCoalescer()
+        c.request()
+        c.request()
+        assertFalse(c.finished(cancelled = true))
+        assertFalse(c.isRunning)
     }
 }

@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val WIDTH = 480
 /** Hero banners and detail artwork fill the screen, so they need a sharper frame. */
@@ -25,6 +26,10 @@ object ThumbnailStore {
     /** Pictures that failed, with when. A failure expires, so a reconnected drive is tried again. */
     private val unreadable = ConcurrentHashMap<String, Long>()
     private const val RETRY_AFTER_MS = 120_000L
+
+    /** The size limit used to be enforced only at launch, so a long session could grow the cache without bound. */
+    private const val TRIM_EVERY = 40
+    private val created = AtomicInteger()
 
     private fun folder(context: Context) = File(context.cacheDir, "thumbnails")
 
@@ -44,6 +49,7 @@ object ThumbnailStore {
                 } else {
                     val made = create(context, video, target, if (large) WIDTH_LARGE else WIDTH)
                     if (made == null) unreadable[key] = System.currentTimeMillis() else unreadable.remove(key)
+                    if (made != null && created.incrementAndGet() % TRIM_EVERY == 0) trim(context)
                     made
                 }
             }
@@ -54,23 +60,24 @@ object ThumbnailStore {
         val retriever = MediaMetadataRetriever()
         // Two cards can show the same video, so each attempt writes its own temporary file.
         val part = File(target.parentFile, "${target.name}.${System.nanoTime()}.part")
+        var frame: Bitmap? = null
+        var small: Bitmap? = null
         try {
             retriever.setDataSource(context, Uri.parse(video.uri))
             val duration = if (video.duration > 0) video.duration else
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val frame = retriever.getFrameAtTime(
+            val full = retriever.getFrameAtTime(
                 Rules.thumbnailMs(duration) * 1000,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
             ) ?: return null
-            val small = if (frame.width <= width) frame else {
-                val height = (frame.height.toLong() * width / frame.width).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(frame, width, height, true)
+            frame = full
+            val scaled = if (full.width <= width) full else {
+                val height = (full.height.toLong() * width / full.width).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(full, width, height, true)
             }
+            small = scaled
             target.parentFile?.mkdirs()
-            part.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 82, it) }
-            // Free the bitmaps now; they can be several megabytes each on a TV box.
-            if (small !== frame) frame.recycle()
-            small.recycle()
+            part.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 82, it) }
             return if (part.renameTo(target)) target else null
         } catch (e: IOException) {
             Log.w("HipoTV", "Cannot save thumbnail for ${video.name}", e)
@@ -79,6 +86,11 @@ object ThumbnailStore {
             Log.w("HipoTV", "Cannot read a frame of ${video.name}", e)
             return null
         } finally {
+            // Free the bitmaps on every path, including a failed write; they can be several megabytes each on a TV box.
+            val s = small
+            val f = frame
+            if (s != null && s !== f) s.recycle()
+            f?.recycle()
             part.delete()
             retriever.release()
         }
@@ -87,6 +99,22 @@ object ThumbnailStore {
     /** Removes the oldest pictures once the cache has grown past its limit. */
     fun trim(context: Context) {
         val files = folder(context).listFiles()?.toList() ?: return
-        Rules.cacheExcess(files, MAX_CACHE_BYTES).forEach { it.delete() }
+        ThumbnailCache.stalePartFiles(files, System.currentTimeMillis()).forEach { it.delete() }
+        Rules.cacheExcess(files.filterNot { ThumbnailCache.isPart(it) }, MAX_CACHE_BYTES).forEach { it.delete() }
     }
+}
+
+/** Housekeeping rules for the thumbnail folder, free of Android types so they can be unit tested. */
+object ThumbnailCache {
+    /** A temporary file this old belongs to a process that died while writing it. */
+    const val STALE_PART_MS = 10 * 60_000L
+
+    fun isPart(file: File) = file.name.endsWith(".part")
+
+    /**
+     * Unfinished files left behind by a crash or a killed process. Recent ones are kept: a decode may be
+     * writing them right now, and deleting it would make that picture fail for no reason.
+     */
+    fun stalePartFiles(files: List<File>, now: Long): List<File> =
+        files.filter { isPart(it) && now - it.lastModified() > STALE_PART_MS }
 }

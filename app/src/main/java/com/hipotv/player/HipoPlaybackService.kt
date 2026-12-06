@@ -28,6 +28,7 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
 
 /**
  * Owns the one ExoPlayer. The full-screen player, the mini-player, the notification and remote
@@ -44,6 +45,17 @@ class HipoPlaybackService : MediaSessionService() {
 
     /** Set by an explicit Exit. From then on nothing may write the queue back or start anything. */
     @Volatile private var exiting = false
+
+    /**
+     * Saving the queue encodes and writes up to the whole library, so it must not run on the main thread, and
+     * writes must stay in order: one thread. After an Exit every queued write checks [exiting] and does nothing,
+     * so a late write can never bring a forgotten queue back.
+     */
+    private val queueLock = Any()
+    private val queueWriter = Executors.newSingleThreadExecutor { r -> Thread(r, "hipo-queue").apply { isDaemon = true } }
+
+    /** The ids need saving again: the queue changed, or nothing has been saved in this service yet. Main thread only. */
+    private var queueDirty = true
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -103,12 +115,15 @@ class HipoPlaybackService : MediaSessionService() {
     private fun shutdownForExit() {
         PlaybackLog.command("exit", "service shutdown")
         saveCurrent()
-        exiting = true
+        // Under the writer's lock: a write that already started finishes first, so the forget below is the last word.
+        synchronized(queueLock) {
+            exiting = true
+            forgetSavedQueue(prefs)
+        }
         handler.removeCallbacks(ticker)
         player.pause()
         player.stop()
         player.clearMediaItems()
-        prefs.edit().remove(QUEUE_KEY).apply()
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
@@ -118,6 +133,8 @@ class HipoPlaybackService : MediaSessionService() {
         if (instance === this) instance = null
         if (!exiting) saveCurrent()
         handler.removeCallbacks(ticker)
+        // Lets writes already queued finish; none can be added after this.
+        queueWriter.shutdown()
         player.removeAnalyticsListener(diagnostics)
         session?.run {
             release()
@@ -136,9 +153,8 @@ class HipoPlaybackService : MediaSessionService() {
             val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             app.scope.launch {
                 try {
-                    val saved = QueueStore.decode(prefs.getString(QUEUE_KEY, null))
-                        ?: throw IllegalStateException("No saved queue")
-                    val byId = app.db.videos().all().associateBy { it.id }
+                    val saved = readSavedQueue(prefs) ?: throw IllegalStateException("No saved queue")
+                    val byId = app.db.videos().getMany(saved.ids).associateBy { it.id }
                     val videos = saved.ids.mapNotNull { byId[it] }.filter { it.available && it.status().usable }
                     val start = videos.indexOfFirst { it.id == saved.ids[saved.index] }
                     if (start < 0) throw IllegalStateException("Saved video is gone")
@@ -158,6 +174,7 @@ class HipoPlaybackService : MediaSessionService() {
             if (id != null && duration > 0 && durations.put(id, duration) == null) {
                 app.scope.launch { app.db.videos().fillDuration(id, duration) }
             }
+            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) queueDirty = true
             if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) persistQueue()
         }
 
@@ -170,7 +187,14 @@ class HipoPlaybackService : MediaSessionService() {
             PlaybackLog.player("suppression", if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) "none" else "transient audio focus loss")
         }
 
+        // The picture reached a surface. The controller side cannot see this event, so it is shared by media id.
+        override fun onRenderedFirstFrame() {
+            renderedFrame.value = player.currentMediaItem?.mediaId
+            PlaybackLog.player("firstFrame", "media=${player.currentMediaItem?.mediaId}")
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            renderedFrame.value = null
             PlaybackLog.player("mediaItem", "${mediaItem?.mediaId} reason=${transitionReason(reason)}")
         }
 
@@ -236,11 +260,39 @@ class HipoPlaybackService : MediaSessionService() {
         persistQueue()
     }
 
+    /**
+     * Remembers the queue so a media button can bring it back. Only the index and position are saved every time;
+     * the list of ids is read from the player and written when the queue itself changed. Reading the ids is
+     * cheap (a loop over the player's items on this thread); encoding and writing happen on [queueWriter].
+     */
     private fun persistQueue() {
         if (exiting || player.mediaItemCount == 0) return
-        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
-        val queue = SavedQueue(ids, player.currentMediaItemIndex.coerceIn(0, ids.lastIndex), player.currentPosition.coerceAtLeast(0))
-        prefs.edit().putString(QUEUE_KEY, QueueStore.encode(queue)).apply()
+        val count = player.mediaItemCount
+        val state = QueueStore.encodeState(
+            player.currentMediaItemIndex.coerceIn(0, count - 1),
+            player.currentPosition.coerceAtLeast(0),
+        )
+        val ids = if (queueDirty) {
+            queueDirty = false
+            (0 until count).map { player.getMediaItemAt(it).mediaId }
+        } else {
+            null
+        }
+        try {
+            queueWriter.execute {
+                // Encode before taking the lock, so Exit never waits for the slow part.
+                val encoded = ids?.let { QueueStore.encodeIds(it) }
+                synchronized(queueLock) {
+                    if (exiting) return@synchronized
+                    val edit = prefs.edit()
+                    if (encoded != null) edit.putString(QUEUE_IDS_KEY, encoded).remove(QUEUE_KEY)
+                    edit.putString(QUEUE_STATE_KEY, state).apply()
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // The service is shutting down; the last position was already saved by saveCurrent().
+            if (ids != null) queueDirty = true
+        }
     }
 
     /** Decoder and picture diagnostics. Continued sound does not mean the video is healthy; these lines show whether it is. */
@@ -298,10 +350,29 @@ class HipoPlaybackService : MediaSessionService() {
 
     companion object {
         internal const val PREFS = "player"
+        /**
+         * The media id whose first video frame was drawn, or null. The service and the UI share one process, so a
+         * plain flow carries it; [PlaybackManager] compares it with what is playing to find a missing picture.
+         */
+        internal val renderedFrame = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+        /** The queue as saved by earlier versions: ids, index and position in one string. Still read, never written again. */
         internal const val QUEUE_KEY = "queue"
+        internal const val QUEUE_IDS_KEY = "queue_ids"
+        internal const val QUEUE_STATE_KEY = "queue_state"
         private const val SAVE_INTERVAL_MS = 10_000L
 
         @Volatile private var instance: HipoPlaybackService? = null
+
+        /** The saved queue, from the split form if present, otherwise from the older single string. */
+        internal fun readSavedQueue(prefs: android.content.SharedPreferences): SavedQueue? =
+            QueueStore.decodeSplit(prefs.getString(QUEUE_IDS_KEY, null), prefs.getString(QUEUE_STATE_KEY, null))
+                ?: QueueStore.decode(prefs.getString(QUEUE_KEY, null))
+
+        /** Removes every form of the saved queue, so nothing can bring it back. */
+        internal fun forgetSavedQueue(prefs: android.content.SharedPreferences) {
+            prefs.edit().remove(QUEUE_KEY).remove(QUEUE_IDS_KEY).remove(QUEUE_STATE_KEY).apply()
+        }
 
         /** True while a playback service exists in this process. */
         fun isRunning(): Boolean = instance != null
@@ -315,7 +386,7 @@ class HipoPlaybackService : MediaSessionService() {
             if (running != null) {
                 running.shutdownForExit()
             } else {
-                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(QUEUE_KEY).apply()
+                forgetSavedQueue(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
             }
         }
 
