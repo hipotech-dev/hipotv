@@ -119,6 +119,10 @@ class PlayerActivity : ComponentActivity() {
 
         view = PlayerView(this).apply {
             useController = false
+            // PlayerView keeps a black "shutter" over the picture until it hears the first rendered frame. A
+            // view that joins a session already playing may never hear it, which shows black with sound.
+            // A transparent shutter lets the decoded picture show whether or not that event arrives.
+            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
             resizeMode = aspects[aspect].second
             setKeepContentOnPlayerReset(true)
             isFocusable = false

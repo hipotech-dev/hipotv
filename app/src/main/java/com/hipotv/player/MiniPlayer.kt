@@ -146,6 +146,7 @@ private fun MiniVideo(manager: PlaybackManager, modifier: Modifier) {
     val view = remember {
         PlayerView(context).apply {
             useController = false
+            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             setKeepContentOnPlayerReset(true)
             isFocusable = false
