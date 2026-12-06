@@ -81,19 +81,31 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 
           # 1. The APK must carry a valid signature, from the key restored above.
-          "$BT/apksigner" verify --verbose --print-certs "$src" | tee "$RUNNER_TEMP/cert.txt"
-          cert=$(grep -m1 -oP 'certificate SHA-256 digest: \K[0-9a-f]{64}' "$RUNNER_TEMP/cert.txt")
+          # (apksigner prints many harmless META-INF warnings; keep them out of the log.)
+          set +e
+          "$BT/apksigner" verify --verbose --print-certs "$src" > "$RUNNER_TEMP/cert.txt" 2>&1
+          rc=$?
+          set -e
+          grep -v '^WARNING' "$RUNNER_TEMP/cert.txt" || true
+          echo "apksigner exit code: $rc"
+          if ! grep -qE 'Verified using v(2|3) scheme .*: true' "$RUNNER_TEMP/cert.txt"; then
+            echo "::error::apksigner did not verify the APK signature (exit $rc)"; exit 1
+          fi
+          cert=$(grep -m1 -oP 'certificate SHA-256 digest: \K[0-9a-f]{64}' "$RUNNER_TEMP/cert.txt" || true)
           [ -n "$cert" ] || { echo "::error::No signing certificate found in the APK"; exit 1; }
+          echo "Signing certificate SHA-256: $cert"
 
           # 2. Read the facts from the APK itself, never from the build script.
-          badging=$("$BT/aapt2" dump badging "$src")
-          pkg=$(echo "$badging" | grep -m1 -oP "^package: name='\K[^']+")
-          code=$(echo "$badging" | grep -m1 -oP "versionCode='\K[0-9]+")
-          name=$(echo "$badging" | grep -m1 -oP "versionName='\K[^']+")
-          minsdk=$(echo "$badging" | grep -m1 -oP "^sdkVersion:'\K[0-9]+")
+          badging=$("$BT/aapt2" dump badging "$src") || { echo "::error::aapt2 could not read the APK"; exit 1; }
+          pkg=$(grep -m1 -oP "^package: name='\K[^']+" <<< "$badging" || true)
+          code=$(grep -m1 -oP "versionCode='\K[0-9]+" <<< "$badging" || true)
+          name=$(grep -m1 -oP "versionName='\K[^']+" <<< "$badging" || true)
+          minsdk=$(grep -m1 -oP "^sdkVersion:'\K[0-9]+" <<< "$badging" || true)
+          echo "APK facts: package=$pkg versionCode=$code versionName=$name minSdk=$minsdk"
+          [ -n "$pkg" ] && [ -n "$code" ] && [ -n "$name" ] && [ -n "$minsdk" ] || { echo "::error::Could not read package, version or minSdk from the APK"; echo "$badging" | head -5; exit 1; }
           [ "$pkg" = "com.hipotv.player" ] || { echo "::error::Unexpected package $pkg"; exit 1; }
           [ "$code" = "$APP_VERSION_CODE" ] && [ "$name" = "$APP_VERSION_NAME" ] || { echo "::error::APK says $name ($code), build script says $APP_VERSION_NAME ($APP_VERSION_CODE)"; exit 1; }
-          if echo "$badging" | grep -q "application-debuggable"; then echo "::error::The release APK is debuggable"; exit 1; fi
+          if grep -q "application-debuggable" <<< "$badging"; then echo "::error::The release APK is debuggable"; exit 1; fi
 
           # 3. The new versionCode must be higher, and the signing key the same, as the previous release.
           prev=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
