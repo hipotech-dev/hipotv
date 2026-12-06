@@ -69,10 +69,10 @@ class MigrationSqlTest {
 
     @Test fun everyColumnOfTheNewEntitiesIsInTheMigration() {
         val state = MIGRATION_4_5_SQL.first { it.contains("`playback_state`") }
-        PlaybackStateRow::class.java.declaredFields.map { it.name }.filter { it != "Companion" }
+        PlaybackStateRow::class.java.declaredFields.map { it.name }.filter { it != "Companion" && !it.contains('$') }
             .forEach { assertTrue("playback_state.$it", state.contains("`$it`")) }
         val queue = MIGRATION_4_5_SQL.first { it.contains("`queue_entries`") }
-        QueueEntry::class.java.declaredFields.map { it.name }.filter { it != "Companion" }
+        QueueEntry::class.java.declaredFields.map { it.name }.filter { it != "Companion" && !it.contains('$') }
             .forEach { assertTrue("queue_entries.$it", queue.contains("`$it`")) }
     }
 
