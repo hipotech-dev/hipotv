@@ -81,7 +81,16 @@ private val repeatModes = listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE,
 class PlayerActivity : ComponentActivity() {
     /** The shared player lives in HipoPlaybackService; this is only a remote control for it. */
     private var controller: MediaController? = null
-    private val player: Player get() = checkNotNull(controller) { "Player not connected" }
+    /**
+     * Commands go to the manager's live controller when there is one: after a reconnect this screen's own handle can
+     * be a dead one for a moment, and a command sent to it would be lost without a sound.
+     */
+    private val player: Player
+        get() = manager.controller?.takeIf { it.isConnected } ?: checkNotNull(controller) { "Player not connected" }
+
+    /** Only the newest request to open a video may change the session. See [LoadGate]. */
+    private val loadGate = LoadGate()
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     /** Remote-control logging: every command this screen sends is recorded with its source. */
     private fun cmd(what: String, detail: String = "") = PlaybackLog.command("PlayerActivity", what, detail)
@@ -235,8 +244,14 @@ class PlayerActivity : ComponentActivity() {
     private fun load(c: MediaController, attachOnly: Boolean) {
         val startId = if (attachOnly) null else intent.getStringExtra(EXTRA_ID)
         val dao = (application as HipoApp).db.videos()
-        lifecycleScope.launch {
+        // A newer request makes every older one stale: a slow database read or thumbnail wait of video A must not
+        // finish after video B was chosen and replace it. A resume question for A must not outlive the request either.
+        val ticket = loadGate.begin()
+        loadJob?.cancel()
+        resumePrompt = null
+        loadJob = lifecycleScope.launch {
             val liveIds = manager.queueIds(c)
+            if (!loadGate.isCurrent(ticket)) return@launch
             val requested = if (startId == null) emptyList() else queue.takeIf { startId in it } ?: listOf(startId)
             val mode = StartMode.valueOf(intent.getStringExtra(EXTRA_START) ?: StartMode.ASK.name)
             val action = PlayerStartPolicy.decide(
@@ -258,6 +273,7 @@ class PlayerActivity : ComponentActivity() {
                 if (liveIds.isEmpty()) return@launch finish()
                 // Only the rows of the queue are read, not the whole library, and in chunks SQLite accepts.
                 val byId = dao.getMany(liveIds).associateBy { it.id }
+                if (!loadGate.isCurrent(ticket)) return@launch
                 videos = liveIds.map { byId[it] ?: Video(it, it, "", "", "", 0, 0, 0) }
                 ready = true
                 controls = true
@@ -265,20 +281,39 @@ class PlayerActivity : ComponentActivity() {
             }
             val ids = requested
             val byId = dao.getMany(ids).associateBy { it.id }
+            if (!loadGate.isCurrent(ticket)) return@launch
             // Verification gate: a rejected file can never enter the queue, whoever built the list.
-            videos = ids.mapNotNull { byId[it] }.filter { it.status().usable }
-            val index = videos.indexOfFirst { it.id == startId }
+            val candidates = ids.mapNotNull { byId[it] }.filter { it.status().usable }
+            val index = candidates.indexOfFirst { it.id == startId }
             if (index < 0) {
                 Toast.makeText(this@PlayerActivity, "This file is not a playable video.", Toast.LENGTH_LONG).show()
                 return@launch finish()
             }
             // A queue can hold thousands of videos; building their items is not work for the main thread.
-            val items = withContext(Dispatchers.Default) { videos.map(HipoPlaybackService::mediaItem) }
+            val items = withContext(Dispatchers.Default) { candidates.map(HipoPlaybackService::mediaItem) }
             // A thumbnail frame being decoded holds a hardware decoder and the drive. Let it finish (at most 2.5 s)
             // before the player asks for the same things.
             kotlinx.coroutines.withTimeoutOrNull(2_500) { ThumbnailStore.awaitIdle() }
-            val position = videos[index].position
+            // A drive that was pulled is reported now, before the session is touched: the queue and position that
+            // are playing stay exactly as they were instead of being replaced by a video that cannot open.
+            if (MediaAvailability.check(this@PlayerActivity, candidates[index].uri) == MediaAvailability.Result.UNAVAILABLE) {
+                if (loadGate.isCurrent(ticket)) {
+                    Toast.makeText(
+                        this@PlayerActivity,
+                        "This video is not available. If it is on a USB drive, reconnect the drive and try again.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    // Back to the screen it was chosen from; whatever was playing carries on in the mini-player.
+                    finish()
+                }
+                return@launch
+            }
+            if (!loadGate.isCurrent(ticket)) return@launch
+            videos = candidates
+            val position = candidates[index].position
             fun begin(from: Long) {
+                // Also guards the resume question: answering it for a request that was replaced does nothing.
+                if (!loadGate.isCurrent(ticket)) return
                 c.shuffleModeEnabled = intent.getBooleanExtra(EXTRA_SHUFFLE, false) || prefs.getBoolean("shuffle", false)
                 cmd("setMediaItems", "count=${items.size} index=$index from=$from")
                 c.setMediaItems(items, index, from)
@@ -291,7 +326,7 @@ class PlayerActivity : ComponentActivity() {
             when {
                 mode == StartMode.BEGINNING || position <= 0 -> begin(0)
                 mode == StartMode.RESUME -> begin(position)
-                else -> resumePrompt = ResumePrompt(videos[index].name, position) {
+                else -> resumePrompt = ResumePrompt(candidates[index].name, position) {
                     resumePrompt = null
                     begin(it)
                 }
@@ -660,6 +695,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        loadGate.invalidate()
         removeOnPictureInPictureModeChangedListener(pipListener)
         controller?.removeListener(listener)
         controller = null

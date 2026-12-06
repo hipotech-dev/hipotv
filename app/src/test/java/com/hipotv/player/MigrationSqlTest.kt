@@ -51,4 +51,35 @@ class MigrationSqlTest {
     @Test fun indexedColumnExistsOnTheEntity() {
         assertTrue(PlaylistVideo::class.java.declaredFields.any { it.name == "videoId" })
     }
+
+    // ---- 4 to 5: the saved queue and position move into Room ----
+
+    @Test fun migrationFourToFiveOnlyCreatesTheTwoNewTables() {
+        assertEquals(2, MIGRATION_4_5_SQL.size)
+        MIGRATION_4_5_SQL.forEach {
+            val upper = it.uppercase()
+            assertTrue(it, upper.startsWith("CREATE TABLE IF NOT EXISTS"))
+            // Whole words only: a column called updatedAt is not an UPDATE statement.
+            assertFalse(it, Regex("\\b(DROP|DELETE|UPDATE|RENAME|ALTER|INSERT)\\b").containsMatchIn(upper))
+            // Room checks column defaults against the entity, and the new entities declare none.
+            assertFalse(it, upper.contains("DEFAULT"))
+            assertFalse("no table of existing user data may be touched: $it", listOf("`videos`", "`playlists`", "`playlist_videos`").any { t -> it.contains(t) })
+        }
+    }
+
+    @Test fun everyColumnOfTheNewEntitiesIsInTheMigration() {
+        val state = MIGRATION_4_5_SQL.first { it.contains("`playback_state`") }
+        PlaybackStateRow::class.java.declaredFields.map { it.name }.filter { it != "Companion" }
+            .forEach { assertTrue("playback_state.$it", state.contains("`$it`")) }
+        val queue = MIGRATION_4_5_SQL.first { it.contains("`queue_entries`") }
+        QueueEntry::class.java.declaredFields.map { it.name }.filter { it != "Companion" }
+            .forEach { assertTrue("queue_entries.$it", queue.contains("`$it`")) }
+    }
+
+    @Test fun savedQueueRowsDoNotDisturbTheVideoLibraryEntity() {
+        // A video row is unchanged by the new version: same constructor defaults as before.
+        val v = Video("id", "n.mp4", "u", "primary", "f", 1, 0, 0)
+        assertTrue(v.hasPicture)
+        assertFalse(v.copy(mime = "audio/mpeg").hasPicture)
+    }
 }

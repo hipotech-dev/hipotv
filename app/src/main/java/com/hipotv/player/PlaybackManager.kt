@@ -72,12 +72,43 @@ class PlaybackManager(private val app: Application) {
     private val watchdog = LoadingWatchdog(limitMs = 40_000L)
     private val frameWatchdog = FirstFrameWatchdog()
 
+    /** Bounded, classified answers to a picture that does not appear. See [RenderRecoveryPolicy]. */
+    private val renderRecovery = RenderRecoveryPolicy()
+
+    /** When the video renderer was switched off by [RenderStep.RESET_VIDEO_RENDERER]; it is always switched back on. */
+    private var videoOffSince: Long? = null
+
     /** The one view that currently shows the video. Setting a new owner takes the surface from the old one. */
     private val surface = SurfaceOwner<PlayerView>()
     private val loggedSurfaces = WeakHashMap<SurfaceView, Boolean>()
 
+    init {
+        // The service is about to release its player: the view must stop drawing on it first.
+        HipoPlaybackService.onRendererReleasing = { surface.current?.player = null }
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = refresh()
+    }
+
+    /**
+     * What the view should draw from: the session's own player when it is in this process (the surface is then
+     * handed over synchronously, see [HipoPlaybackService.rendererPlayer]), otherwise the controller. Either way
+     * there is exactly one ExoPlayer; this only decides which handle the view talks to.
+     */
+    private fun desiredPlayer(): Player? =
+        HipoPlaybackService.rendererPlayer() ?: controller?.takeIf { it.isConnected }
+
+    /** Re-points the owning view if the player it should draw from changed (service restarted, controller replaced). */
+    private fun ensureRendererBound() {
+        val view = surface.current ?: return
+        val want = desiredPlayer()
+        if (view.player !== want) {
+            PlaybackLog.ui("surface", "rebind", "view=${System.identityHashCode(view)} to=${if (want == null) "none" else want::class.java.simpleName}")
+            view.player = want
+            renderRecovery.onSurfaceChanged()
+            frameWatchdog.reset()
+        }
     }
     private val disconnect = object : MediaController.Listener {
         override fun onDisconnected(controller: MediaController) = lostConnection()
@@ -116,7 +147,7 @@ class PlaybackManager(private val app: Application) {
                 reconnectAttempt = 0
                 setConnection(Connection.CONNECTED)
                 PlaybackLog.ui("manager", "connected", "items=${c.mediaItemCount} media=${c.currentMediaItem?.mediaId} pos=${c.currentPosition}")
-                surface.current?.player = c
+                ensureRendererBound()
                 refresh()
                 val run = waiting.toList()
                 waiting.clear()
@@ -168,7 +199,9 @@ class PlaybackManager(private val app: Application) {
         future?.let { MediaController.releaseFuture(it) }
         future = null
         controller = null
-        surface.current?.player = null
+        // The picture does not depend on the controller: a view bound to the session's own player keeps drawing
+        // while the controller reconnects. Only a view that had no direct handle is left without a player.
+        ensureRendererBound()
         setConnection(Connection.DISCONNECTED)
         _state.value = _state.value.copy(connection = Connection.DISCONNECTED)
         if (wantConnected) retryOrGiveUp()
@@ -186,12 +219,14 @@ class PlaybackManager(private val app: Application) {
         // A new surface must show its own first frame; a frame drawn on the old one proves nothing about this one.
         HipoPlaybackService.renderedFrame.value = null
         frameWatchdog.reset()
-        view.player = controller?.takeIf { it.isConnected }
+        renderRecovery.onSurfaceChanged()
+        view.player = desiredPlayer()
         logSurfaceOnce(view)
         PlaybackLog.ui(
             "surface", "attach",
             "view=${System.identityHashCode(view)} replaced=${previous?.let { System.identityHashCode(it) }} " +
-                "connected=${controller != null} media=${controller?.currentMediaItem?.mediaId} pos=${controller?.currentPosition}",
+                "bound=${view.player?.let { it::class.java.simpleName } ?: "none"} connected=${controller != null} " +
+                "media=${controller?.currentMediaItem?.mediaId} pos=${controller?.currentPosition}",
         )
     }
 
@@ -232,6 +267,7 @@ class PlaybackManager(private val app: Application) {
     }
 
     fun refresh() {
+        ensureRendererBound()
         val c = controller?.takeIf { it.isConnected }
         if (c == null) {
             // Not connected: keep the last known information. It is still true of the session; only freshness is lost.
@@ -240,21 +276,112 @@ class PlaybackManager(private val app: Application) {
         }
         val base = PlaybackState.from(snapshot(c))
         val now = SystemClock.elapsedRealtime()
+        restoreVideoRenderer(c, base, now)
         val gaveUp = base.mediaId.isNotEmpty() && HipoPlaybackService.gaveUp.value == base.mediaId
         val stalled = watchdog.stalled(base.buffering, now) || gaveUp
         // A picture is expected only while a view holds the surface; background playback draws nothing, and that is fine.
         val surfaceHeld = surface.current?.player != null
-        val noPicture = frameWatchdog.missing(
+        val frameRendered = base.mediaId.isNotEmpty() && HipoPlaybackService.renderedFrame.value == base.mediaId
+        val timedOut = frameWatchdog.missing(
             mediaId = base.mediaId,
             shouldShowPicture = base.playing && !base.buffering && base.hasVideoTrack && base.videoSelected && surfaceHeld,
             frameRenderedFor = HipoPlaybackService.renderedFrame.value,
             nowMs = now,
         )
-        if (noPicture && !_state.value.pictureMissing) {
-            PlaybackLog.ui("playback", "no picture", "media=${base.mediaId} playing with a video track selected but no frame rendered")
+        val codec = HipoPlaybackService.codecError.value?.takeIf { it.mediaId == base.mediaId }
+        val pipeline = VideoPipeline.classify(
+            VideoPipelineInput(
+                active = base.active,
+                tracksKnown = c.playbackState == Player.STATE_READY,
+                fileHasPicture = c.currentMediaItem?.mediaMetadata?.extras?.getBoolean(HipoPlaybackService.EXTRA_HAS_PICTURE, true) ?: true,
+                hasVideoTrack = base.hasVideoTrack,
+                videoTrackSupported = c.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSupported },
+                videoSelected = base.videoSelected,
+                surfaceHeld = surfaceHeld,
+                frameRendered = frameRendered,
+                frameTimedOut = timedOut,
+                codecErrorBeforeFrame = codec != null && !codec.afterFirstFrame,
+                codecErrorAfterFrame = codec?.afterFirstFrame == true,
+            ),
+        )
+        if (pipeline != _state.value.pipeline) diag("pipeline", c, "state=$pipeline")
+        if (frameRendered && surfaceHeld) {
+            renderRecovery.onHealthy()?.let { diag("recovered", c, "by=$it") }
+        } else {
+            renderRecovery.next(base.mediaId, pipeline, now)?.let { runRenderStep(c, it, pipeline, now) }
         }
-        _state.value = base.copy(connection = _connection.value, loadingStalled = stalled, pictureMissing = noPicture)
+        val recoverable = pipeline in RECOVERABLE
+        val failed = recoverable && renderRecovery.exhausted
+        _state.value = base.copy(
+            connection = _connection.value,
+            loadingStalled = stalled,
+            pictureMissing = failed,
+            recoveringPicture = recoverable && !failed,
+            pipeline = pipeline,
+        )
     }
+
+    /**
+     * One answer to a picture that did not appear, chosen by what is actually wrong ([pipeline]). Everything keeps
+     * the queue, the current item and playWhenReady: nothing here replaces items or presses play.
+     */
+    private fun runRenderStep(c: MediaController, step: RenderStep, pipeline: VideoPipelineState, now: Long) {
+        val index = c.currentMediaItemIndex
+        val position = c.currentPosition.coerceAtLeast(0)
+        diag("recovery", c, "step=$step cause=$pipeline")
+        if (step != RenderStep.GIVE_UP) HipoPlaybackService.renderedFrame.value = null
+        when (step) {
+            RenderStep.REATTACH_SURFACE -> surface.current?.let { view ->
+                view.player = null
+                view.player = desiredPlayer()
+            }
+            RenderStep.RESYNC_DECODER -> c.seekTo(position)
+            RenderStep.RESET_VIDEO_RENDERER -> {
+                c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .build()
+                videoOffSince = now
+            }
+            RenderStep.REOPEN_SOURCE -> {
+                c.stop()
+                c.seekTo(index, position)
+                c.prepare()
+            }
+            RenderStep.GIVE_UP -> Unit
+        }
+    }
+
+    /** Switches the video renderer back on after a reset. It must never stay off, whatever else happens. */
+    private fun restoreVideoRenderer(c: MediaController, base: PlaybackState, now: Long) {
+        val since = videoOffSince ?: return
+        val off = C.TRACK_TYPE_VIDEO in c.trackSelectionParameters.disabledTrackTypes
+        if (off && (!base.videoSelected || now - since >= RENDERER_OFF_MAX_MS)) {
+            c.trackSelectionParameters = c.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false).build()
+            diag("recovery", c, "video renderer on again")
+            videoOffSince = null
+        } else if (!off) {
+            videoOffSince = null
+        }
+    }
+
+    /** One structured line: everything needed to tell surface, decoder, track and source problems apart on a real TV. */
+    private fun diag(event: String, c: MediaController?, extra: String = "") {
+        val view = surface.current
+        PlaybackLog.ui(
+            "render", event,
+            "media=${c?.currentMediaItem?.mediaId} index=${c?.currentMediaItemIndex} pos=${c?.currentPosition} " +
+                "state=${c?.let { HipoPlaybackService.stateName(it.playbackState) }} playWhenReady=${c?.playWhenReady} " +
+                "track=${c?.let(::selectedVideoTrack) ?: "none"} decoder=${HipoPlaybackService.lastDecoder} " +
+                "surface=${view?.let { System.identityHashCode(it) }} bound=${view?.player?.let { it::class.java.simpleName } ?: "none"} " +
+                "connection=${_connection.value} recoveryStep=${renderRecovery.lastStep} $extra",
+        )
+    }
+
+    private fun selectedVideoTrack(p: Player): String =
+        p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
+            ?.let { "${it.width}x${it.height} ${it.sampleMimeType}" } ?: "none"
 
     private fun snapshot(p: Player): PlayerSnapshot {
         val videoGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
@@ -296,6 +423,7 @@ class PlaybackManager(private val app: Application) {
         PlaybackLog.command(source, "retry", "stop + prepare + play at ${c.currentPosition}")
         watchdog.reset()
         frameWatchdog.reset()
+        renderRecovery.reset()
         HipoPlaybackService.userRetry()
         HipoPlaybackService.renderedFrame.value = null
         c.stop()
@@ -357,8 +485,11 @@ class PlaybackManager(private val app: Application) {
         wantConnected = false
         reconnect?.let { handler.removeCallbacks(it) }
         reconnect = null
-        HipoPlaybackService.shutdown(app)
+        // The view lets go of the player before the service releases it.
         surface.current?.player = null
+        renderRecovery.reset()
+        videoOffSince = null
+        HipoPlaybackService.shutdown(app)
         future?.let { MediaController.releaseFuture(it) }
         future = null
         controller = null
@@ -371,7 +502,21 @@ class PlaybackManager(private val app: Application) {
     /** Same as [shutdown]; the name the mini-player's close button uses. */
     fun stop() = shutdown("stop")
 
+    /** Called when a drive was plugged back in: whatever the player learned about the old state is forgotten and a failed load is retried. */
+    fun onStorageReconnected() {
+        PlaybackLog.ui("manager", "storage reconnected")
+        PlaybackSources.resetChoices()
+        HipoPlaybackService.userRetry()
+        val s = _state.value
+        if (s.active && (s.error != null || s.loadingStalled)) retry("storage reconnected")
+    }
+
     private companion object {
         const val TAG = "HipoPlayback"
+        const val RENDERER_OFF_MAX_MS = 1_500L
+        val RECOVERABLE = setOf(
+            VideoPipelineState.NO_FRAME_WITH_SURFACE, VideoPipelineState.TRACK_NOT_SELECTED,
+            VideoPipelineState.DECODER_INIT_FAILED, VideoPipelineState.DECODER_FAILED_AFTER_START,
+        )
     }
 }

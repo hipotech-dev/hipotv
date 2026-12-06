@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -43,7 +45,37 @@ object ThumbnailStore {
     private const val TRIM_EVERY = 40
     private val created = AtomicInteger()
 
-    private fun folder(context: Context) = File(context.cacheDir, "thumbnails")
+    /**
+     * App-private storage that Android does not empty on its own. They used to live in cacheDir, which the system
+     * clears under storage pressure and the user clears with "Clear cache": every picture then had to be decoded
+     * again from a video, on a TV box, while the user waited. The size limit below keeps this folder bounded.
+     */
+    private fun folder(context: Context) = File(context.filesDir, "thumbnails")
+
+    /** While a video is playing, thumbnails are made one at a time so playback keeps its hardware decoder and the drive. */
+    private val whilePlaying = Mutex()
+
+    /** A picture being made right now, by cache key. A second card asking for it waits for the first instead of decoding it again. */
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<File?>>()
+
+    /** Forget which pictures failed, e.g. after a drive was plugged back in. */
+    fun clearFailures() = unreadable.clear()
+
+    /**
+     * Moves pictures from the old cache folder, once. Renames are cheap and atomic on the same volume; whatever
+     * cannot be moved is simply made again on demand. Off the main thread.
+     */
+    fun adoptLegacy(context: Context) {
+        val old = File(context.cacheDir, "thumbnails")
+        val list = old.listFiles() ?: return
+        val target = folder(context).also { it.mkdirs() }
+        for (f in list) {
+            if (ThumbnailCache.isPart(f)) { f.delete(); continue }
+            val dest = File(target, f.name)
+            if (dest.exists() || !f.renameTo(dest)) f.delete()
+        }
+        old.delete()
+    }
 
     /**
      * The saved picture for [video], made now if needed. Null when no frame can be read. [large]
@@ -56,25 +88,47 @@ object ThumbnailStore {
             target.length() > 0 -> target
             unreadable[key]?.let { System.currentTimeMillis() - it < RETRY_AFTER_MS } == true -> null
             else -> {
-                // A video that is starting comes first: no new frame is decoded until it is up. Nothing is marked
-                // unreadable for waiting, and no thread is held while waiting.
-                PlaybackPriority.awaitQuiet()
-                decoders.withPermit {
-                    PlaybackPriority.awaitQuiet()
-                    if (target.length() > 0) {
-                        target
-                    } else {
-                        active.update { it + 1 }
-                        try {
-                            val made = create(context, video, target, if (large) WIDTH_LARGE else WIDTH)
-                            if (made == null) unreadable[key] = System.currentTimeMillis() else unreadable.remove(key)
-                            if (made != null && created.incrementAndGet() % TRIM_EVERY == 0) trim(context)
-                            made
-                        } finally {
-                            active.update { it - 1 }
-                        }
-                    }
+                val mine = CompletableDeferred<File?>()
+                val running = inFlight.putIfAbsent(key, mine)
+                if (running != null) return@withContext running.await()
+                var made: File? = null
+                try {
+                    made = produce(context, video, target, key, large)
+                    made
+                } finally {
+                    // Complete with null if this caller was cancelled: waiters then try again on their next request.
+                    mine.complete(made)
+                    inFlight.remove(key)
                 }
+            }
+        }
+    }
+
+    private suspend fun produce(context: Context, video: Video, target: File, key: String, large: Boolean): File? {
+        // A video that is starting comes first: no new frame is decoded until it is up. Nothing is marked
+        // unreadable for waiting, and no thread is held while waiting.
+        PlaybackPriority.awaitQuiet()
+        return decoders.withPermit {
+            PlaybackPriority.awaitQuiet()
+            if (target.length() > 0) return@withPermit target
+            // While a picture is playing, one thumbnail at a time: two extra hardware decoders beside the player is how
+            // a weak TV box drops frames or loses the player's decoder.
+            val lane = if (PlaybackPriority.videoPlaying) whilePlaying else null
+            if (lane != null) lane.lock()
+            try {
+                PlaybackPriority.awaitQuiet()
+                if (target.length() > 0) return@withPermit target
+                active.update { it + 1 }
+                try {
+                    val made = create(context, video, target, if (large) WIDTH_LARGE else WIDTH)
+                    if (made == null) unreadable[key] = System.currentTimeMillis() else unreadable.remove(key)
+                    if (made != null && created.incrementAndGet() % TRIM_EVERY == 0) trim(context)
+                    made
+                } finally {
+                    active.update { it - 1 }
+                }
+            } finally {
+                lane?.unlock()
             }
         }
     }

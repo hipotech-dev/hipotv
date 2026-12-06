@@ -125,6 +125,9 @@ object PlaybackPriority {
 
     @Volatile private var lastLoadingAt = Long.MIN_VALUE / 2
 
+    /** A picture is being decoded for playback right now. Thumbnail work then goes one frame at a time. */
+    @Volatile var videoPlaying = false
+
     /** Called by the playback service on every state change and once a second. */
     fun report(loadingNow: Boolean, nowMs: Long) {
         if (loadingNow) lastLoadingAt = nowMs
@@ -133,6 +136,7 @@ object PlaybackPriority {
 
     fun reset() {
         lastLoadingAt = Long.MIN_VALUE / 2
+        videoPlaying = false
         _loading.value = false
     }
 

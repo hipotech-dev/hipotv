@@ -21,6 +21,9 @@ class HipoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         HipoSettings.init(this)
-        scope.launch { ThumbnailStore.trim(this@HipoApp) }
+        scope.launch {
+            ThumbnailStore.adoptLegacy(this@HipoApp)
+            ThumbnailStore.trim(this@HipoApp)
+        }
     }
 }

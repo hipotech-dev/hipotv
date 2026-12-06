@@ -136,3 +136,187 @@ internal object ExitPolicy {
 
     val androidHome: List<ExitStep> = emptyList()
 }
+
+/**
+ * Makes the last request win. Opening the player for video A and then for video B while A is still loading
+ * (database read, thumbnail wait, resume question) must never let A finish later and replace B.
+ * Every request takes a ticket; only the newest ticket may touch the shared session.
+ */
+internal class LoadGate {
+    @Volatile private var latest = 0L
+
+    /** Starts a request and makes every earlier one stale. */
+    fun begin(): Long = synchronized(this) { ++latest }
+
+    fun isCurrent(ticket: Long): Boolean = ticket == latest
+
+    /** Makes every request stale without starting a new one, e.g. when the screen is destroyed. */
+    fun invalidate() = synchronized(this) { latest++ }
+}
+
+/** Where the picture of the current media stands. Each value needs a different remedy, so none may be merged. */
+enum class VideoPipelineState {
+    /** Nothing loaded, or the tracks are not known yet (idle, loading). No judgement is possible. */
+    UNKNOWN,
+    /** A file with no picture at all, playing as intended. Never a failure. */
+    AUDIO_ONLY_INTENDED,
+    /** A file that should have a picture, but the player found no video track. Source problem. */
+    NO_VIDEO_TRACK,
+    /** A video track exists and could be decoded, but none is selected. Track selection problem; fixable. */
+    TRACK_NOT_SELECTED,
+    /** A video track exists, but this device has no decoder for it. Not fixable by retrying. */
+    TRACK_UNSUPPORTED,
+    /** The decoder failed to start before any frame was drawn. */
+    DECODER_INIT_FAILED,
+    /** The decoder failed after frames were drawn. */
+    DECODER_FAILED_AFTER_START,
+    /** Valid playback with no surface to draw on (background, other screen). Normal, not a fault. */
+    SURFACE_ABSENT,
+    /** A surface is attached and a track is selected, but no frame arrived in time. */
+    NO_FRAME_WITH_SURFACE,
+    /** A frame was drawn on the current surface, or it is still within the time allowed for the first one. */
+    HEALTHY,
+}
+
+internal data class VideoPipelineInput(
+    val active: Boolean,
+    /** Playing and not buffering: tracks are known. */
+    val tracksKnown: Boolean,
+    /** The library says this file has a picture (codec or size known). True when nothing is known. */
+    val fileHasPicture: Boolean,
+    val hasVideoTrack: Boolean,
+    val videoTrackSupported: Boolean,
+    val videoSelected: Boolean,
+    val surfaceHeld: Boolean,
+    val frameRendered: Boolean,
+    /** The no-frame time limit has passed (see [FirstFrameWatchdog]). */
+    val frameTimedOut: Boolean,
+    val codecErrorBeforeFrame: Boolean,
+    val codecErrorAfterFrame: Boolean,
+)
+
+internal object VideoPipeline {
+    fun classify(i: VideoPipelineInput): VideoPipelineState = when {
+        !i.active || !i.tracksKnown -> VideoPipelineState.UNKNOWN
+        !i.hasVideoTrack ->
+            if (i.fileHasPicture) VideoPipelineState.NO_VIDEO_TRACK else VideoPipelineState.AUDIO_ONLY_INTENDED
+        !i.videoSelected ->
+            if (i.videoTrackSupported) VideoPipelineState.TRACK_NOT_SELECTED else VideoPipelineState.TRACK_UNSUPPORTED
+        i.codecErrorAfterFrame -> VideoPipelineState.DECODER_FAILED_AFTER_START
+        i.codecErrorBeforeFrame -> VideoPipelineState.DECODER_INIT_FAILED
+        !i.surfaceHeld -> VideoPipelineState.SURFACE_ABSENT
+        i.frameRendered -> VideoPipelineState.HEALTHY
+        i.frameTimedOut -> VideoPipelineState.NO_FRAME_WITH_SURFACE
+        else -> VideoPipelineState.HEALTHY
+    }
+}
+
+/** One remedy for a missing picture. Ordered from least to most disruptive. */
+internal enum class RenderStep {
+    /** Give the view's surface to the player again. Fixes a surface the player no longer draws on. */
+    REATTACH_SURFACE,
+    /** Seek to where it already is. Makes the decoder flush and restart from a key frame; it may have lost its place when the surface went away. */
+    RESYNC_DECODER,
+    /** Clear any video track override, and switch the video renderer off and on, so it is initialised again. */
+    RESET_VIDEO_RENDERER,
+    /** Close and reopen the source at the same position. Last resort before giving up. */
+    REOPEN_SOURCE,
+    /** Nothing worked. The screen must say so; the player keeps playing the sound. */
+    GIVE_UP,
+}
+
+/**
+ * Bounded recovery for a missing picture. It runs a different ladder per [VideoPipelineState], waits [settleMs]
+ * after each step for a frame to arrive before trying the next, and never loops: a media id gets at most
+ * [LIFETIME_CAP] steps in total, and after GIVE_UP it stays quiet until the media or the cause changes.
+ * No Android types, so tests can prove it.
+ */
+internal class RenderRecoveryPolicy(private val settleMs: Long = SETTLE_MS) {
+    private var mediaId: String? = null
+    private var attempts = 0
+    private var lifetime = 0
+    private var lastStepAt = Long.MIN_VALUE / 2
+    private var gaveUp = false
+    private var ladderFor: VideoPipelineState? = null
+
+    val exhausted: Boolean get() = gaveUp
+
+    /** The step that last ran, so a later healthy frame can be credited to it in the diagnostics. */
+    var lastStep: RenderStep? = null
+        private set
+
+    /** A new surface or a new load: the ladder may start again, but the lifetime cap stays. */
+    fun onSurfaceChanged() {
+        attempts = 0
+        gaveUp = false
+        ladderFor = null
+        lastStepAt = Long.MIN_VALUE / 2
+    }
+
+    /** A frame was drawn: whatever was wrong is over. Returns the step that fixed it, if one ran. */
+    fun onHealthy(): RenderStep? {
+        val fixed = lastStep
+        attempts = 0
+        gaveUp = false
+        ladderFor = null
+        lastStep = null
+        return fixed
+    }
+
+    fun reset() {
+        mediaId = null
+        lifetime = 0
+        onSurfaceChanged()
+        lastStep = null
+    }
+
+    fun next(id: String?, state: VideoPipelineState, nowMs: Long): RenderStep? {
+        if (id.isNullOrEmpty()) return null
+        if (mediaId != id) {
+            mediaId = id
+            lifetime = 0
+            onSurfaceChanged()
+            lastStep = null
+        }
+        val ladder = ladder(state) ?: return null
+        if (ladderFor != state) {
+            // A different cause is a different problem: its own ladder, from the first step.
+            ladderFor = state
+            attempts = 0
+            gaveUp = false
+        }
+        if (gaveUp) return null
+        if (nowMs - lastStepAt < settleMs) return null
+        if (attempts >= ladder.size || lifetime >= LIFETIME_CAP) {
+            gaveUp = true
+            lastStep = null
+            return RenderStep.GIVE_UP
+        }
+        val step = ladder[attempts]
+        attempts++
+        lifetime++
+        lastStepAt = nowMs
+        lastStep = step
+        return step
+    }
+
+    private fun ladder(state: VideoPipelineState): List<RenderStep>? = when (state) {
+        VideoPipelineState.NO_FRAME_WITH_SURFACE -> listOf(
+            RenderStep.REATTACH_SURFACE, RenderStep.RESYNC_DECODER,
+            RenderStep.RESET_VIDEO_RENDERER, RenderStep.REOPEN_SOURCE,
+        )
+        VideoPipelineState.TRACK_NOT_SELECTED -> listOf(RenderStep.RESET_VIDEO_RENDERER)
+        VideoPipelineState.DECODER_INIT_FAILED -> listOf(RenderStep.RESET_VIDEO_RENDERER, RenderStep.REOPEN_SOURCE)
+        VideoPipelineState.DECODER_FAILED_AFTER_START -> listOf(RenderStep.REATTACH_SURFACE, RenderStep.REOPEN_SOURCE)
+        // Nothing to retry: the file or the device cannot show a picture. The screens say so; no step can change that.
+        VideoPipelineState.TRACK_UNSUPPORTED, VideoPipelineState.NO_VIDEO_TRACK -> emptyList()
+        VideoPipelineState.UNKNOWN, VideoPipelineState.AUDIO_ONLY_INTENDED,
+        VideoPipelineState.SURFACE_ABSENT, VideoPipelineState.HEALTHY -> null
+    }
+
+    companion object {
+        /** Time for a frame to appear after a step. A key frame can be several seconds away on a long-GOP file. */
+        const val SETTLE_MS = 4_000L
+        const val LIFETIME_CAP = 8
+    }
+}

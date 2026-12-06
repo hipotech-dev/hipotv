@@ -55,6 +55,10 @@ data class PlaybackState(
     val loadingStalled: Boolean = false,
     /** Playing with a picture expected, but no frame was ever drawn. See [FirstFrameWatchdog]. */
     val pictureMissing: Boolean = false,
+    /** No frame yet, and the automatic recovery ladder (see [RenderRecoveryPolicy]) is working on it. */
+    val recoveringPicture: Boolean = false,
+    /** What the video pipeline looks like right now. Diagnostics and the right message come from this. */
+    val pipeline: VideoPipelineState = VideoPipelineState.UNKNOWN,
 ) {
     /**
      * What a play/pause button shows. One rule for every screen: playing, and not stuck loading. The full-screen
@@ -94,6 +98,7 @@ data class PlaybackState(
             error != null -> "Cannot play this video ($error). Press play to try again."
             audioOnlyFallback -> "This device cannot decode the picture of this video. Only the sound is playing."
             pictureMissing -> "The picture is not showing although the sound is playing. Press play to restart the video."
+            recoveringPicture -> "Restoring the picture..."
             loadingStalled -> "Still loading. The file may be unavailable. Press play to try again."
             connection != Connection.CONNECTED -> "Reconnecting to the player..."
             else -> null

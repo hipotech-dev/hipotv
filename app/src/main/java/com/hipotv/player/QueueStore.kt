@@ -52,3 +52,20 @@ object QueueStore {
         return SavedQueue(ids, index, position)
     }
 }
+
+/** Rebuilds a saved queue from separately written parts, and refuses anything that does not agree. */
+object QueueAssembly {
+    /**
+     * The queue rows and the state row are written separately (the queue only when it changes). A write cut
+     * short between them can leave a position that points into another queue. When the media id at [index] is
+     * not [mediaId], the id is looked up instead; if it is gone the whole saved queue is dropped rather than
+     * resuming the wrong video.
+     */
+    fun assemble(ids: List<String>, mediaId: String, index: Int, positionMs: Long): SavedQueue? {
+        if (ids.isEmpty() || ids.any { it.isEmpty() } || mediaId.isEmpty() || positionMs < 0) return null
+        if (index in ids.indices && ids[index] == mediaId) return SavedQueue(ids, index, positionMs)
+        val found = ids.indexOf(mediaId)
+        // The position belonged to the video, not to the slot, so it is still right once the video is found.
+        return if (found >= 0) SavedQueue(ids, found, positionMs) else null
+    }
+}

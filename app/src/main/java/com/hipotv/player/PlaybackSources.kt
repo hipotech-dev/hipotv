@@ -116,3 +116,34 @@ object PlaybackSources {
 
     private const val EXTERNAL_STORAGE_DOCS = "com.android.externalstorage.documents"
 }
+
+/**
+ * Asks, before a video replaces the session, whether its file can be opened at all. A USB drive that was pulled
+ * or a document whose permission is gone answers at once with an exception; a slow drive may not answer in time,
+ * and a slow drive is not a missing one, so a timeout is not a verdict.
+ */
+internal object MediaAvailability {
+    enum class Result { AVAILABLE, UNAVAILABLE, UNKNOWN }
+
+    private const val TIMEOUT_MS = 3_000L
+
+    suspend fun check(context: Context, uri: String): Result {
+        val verdict = kotlinx.coroutines.withTimeoutOrNull(TIMEOUT_MS) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { probe(context, uri) }
+        }
+        return verdict ?: Result.UNKNOWN
+    }
+
+    private fun probe(context: Context, uri: String): Result = try {
+        val parsed = Uri.parse(uri)
+        val opened = context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
+        if (opened) Result.AVAILABLE else Result.UNAVAILABLE
+    } catch (e: java.io.FileNotFoundException) {
+        Result.UNAVAILABLE
+    } catch (e: SecurityException) {
+        Result.UNAVAILABLE
+    } catch (e: Exception) {
+        // Anything else is not proof the file is gone; the player's own error handling will deal with it.
+        Result.UNKNOWN
+    }
+}

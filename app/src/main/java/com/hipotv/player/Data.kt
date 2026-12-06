@@ -45,6 +45,9 @@ data class Video(
     @ColumnInfo(defaultValue = "0") val modifiedAt: Long = 0,
 ) {
     fun status() = Validation.of(validation)
+
+    /** False only when the library knows the file is audio. This app's library holds video, so anything unknown counts as having a picture. */
+    val hasPicture: Boolean get() = !mime.startsWith("audio")
 }
 
 @Entity(tableName = "playlists")
@@ -58,6 +61,24 @@ data class Playlist(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name:
     indices = [Index("videoId")],
 )
 data class PlaylistVideo(val playlistId: Long, val videoId: String, val position: Int)
+
+/**
+ * The one saved playback position: which video, where in it, and which slot of the saved queue it was.
+ * Always id 1. Written every few seconds, so it is tiny; the queue itself is in [QueueEntry] and is rewritten
+ * only when the queue changes.
+ */
+@Entity(tableName = "playback_state")
+data class PlaybackStateRow(
+    @PrimaryKey val id: Int = 1,
+    val mediaId: String,
+    val queueIndex: Int,
+    val positionMs: Long,
+    val updatedAt: Long,
+)
+
+/** One slot of the saved queue, in play order. */
+@Entity(tableName = "queue_entries")
+data class QueueEntry(@PrimaryKey val slot: Int, val videoId: String)
 
 /** Rows per `IN (...)` query. Older SQLite builds allow only 999 variables in one statement. */
 internal const val SQL_CHUNK = 500
@@ -220,6 +241,48 @@ interface VideoDao {
     }
 }
 
+@Dao
+interface PlaybackDao {
+    @Query("SELECT * FROM playback_state WHERE id = 1")
+    suspend fun state(): PlaybackStateRow?
+
+    @Upsert
+    suspend fun upsertState(row: PlaybackStateRow)
+
+    @Query("SELECT videoId FROM queue_entries ORDER BY slot")
+    suspend fun queueIds(): List<String>
+
+    @Query("DELETE FROM queue_entries")
+    suspend fun clearQueue()
+
+    @Query("DELETE FROM playback_state")
+    suspend fun clearState()
+
+    @Insert
+    suspend fun insertQueue(entries: List<QueueEntry>)
+
+    /** All or nothing: a crash in the middle leaves the previous queue, never half of a new one. */
+    @Transaction
+    suspend fun replaceQueue(ids: List<String>) {
+        clearQueue()
+        insertQueue(ids.mapIndexed { slot, id -> QueueEntry(slot, id) })
+    }
+
+    /** Explicit Exit: nothing about the last session may survive. */
+    @Transaction
+    suspend fun forget() {
+        clearQueue()
+        clearState()
+    }
+
+    /** The saved queue, or null when nothing consistent is saved. */
+    @Transaction
+    suspend fun savedQueue(): SavedQueue? {
+        val row = state() ?: return null
+        return QueueAssembly.assemble(queueIds(), row.mediaId, row.queueIndex, row.positionMs)
+    }
+}
+
 /** Connects the scan engine to the database. */
 class RoomLibrarySink(private val dao: VideoDao) : LibrarySink {
     override suspend fun apply(batch: List<Video>) = dao.applyScanned(batch)
@@ -279,18 +342,36 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
+/**
+ * Version 5 adds the saved playback queue and position (they used to live in a SharedPreferences file that is read
+ * on the main thread at start-up). Additive only: two new tables, no existing table or row is touched. The column
+ * types and the lack of defaults match the entities, which is what Room checks after migrating.
+ */
+internal val MIGRATION_4_5_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `playback_state` (`id` INTEGER NOT NULL, `mediaId` TEXT NOT NULL, " +
+        "`queueIndex` INTEGER NOT NULL, `positionMs` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+    "CREATE TABLE IF NOT EXISTS `queue_entries` (`slot` INTEGER NOT NULL, `videoId` TEXT NOT NULL, PRIMARY KEY(`slot`))",
+)
+
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_4_5_SQL.forEach { db.execSQL(it) }
+    }
+}
+
 @Database(
-    entities = [Video::class, Playlist::class, PlaylistVideo::class],
-    version = 4,
+    entities = [Video::class, Playlist::class, PlaylistVideo::class, PlaybackStateRow::class, QueueEntry::class],
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun videos(): VideoDao
+    abstract fun playback(): PlaybackDao
 
     companion object {
         fun create(context: Context) =
             Room.databaseBuilder(context, AppDatabase::class.java, "hipotv.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

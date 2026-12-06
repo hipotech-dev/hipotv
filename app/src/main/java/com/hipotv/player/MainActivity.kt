@@ -98,6 +98,11 @@ class MainActivity : ComponentActivity() {
                 if (intent.action == Intent.ACTION_MEDIA_MOUNTED) "Storage connected. Scanning..."
                 else "Storage removed. Updating library..."
             )
+            if (intent.action == Intent.ACTION_MEDIA_MOUNTED) {
+                // A drive that came back: forget what playback and thumbnails learned while it was gone, and retry a failed load.
+                ThumbnailStore.clearFailures()
+                (application as HipoApp).playback.onStorageReconnected()
+            }
             // Android needs a few seconds to index a newly mounted drive.
             handler.removeCallbacks(rescan)
             handler.postDelayed(rescan, 5000)

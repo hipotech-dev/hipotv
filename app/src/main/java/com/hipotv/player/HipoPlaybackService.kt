@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
@@ -31,6 +32,7 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.Executors
 
 /**
@@ -50,11 +52,11 @@ class HipoPlaybackService : MediaSessionService() {
     @Volatile private var exiting = false
 
     /**
-     * Saving the queue encodes and writes up to the whole library, so it must not run on the main thread, and
-     * writes must stay in order: one thread. After an Exit every queued write checks [exiting] and does nothing,
-     * so a late write can never bring a forgotten queue back.
+     * Saving the queue writes up to the whole library to Room, so it must not run on the main thread, and
+     * writes must stay in order: one thread. After an Exit every write that has not started yet checks [exiting]
+     * and does nothing, and the forget is queued on the same thread after them, so a late write can never bring a
+     * forgotten queue back.
      */
-    private val queueLock = Any()
     private val queueWriter = Executors.newSingleThreadExecutor { r -> Thread(r, "hipo-queue").apply { isDaemon = true } }
 
     /** The ids need saving again: the queue changed, or nothing has been saved in this service yet. Main thread only. */
@@ -87,6 +89,8 @@ class HipoPlaybackService : MediaSessionService() {
         val loading = player.playWhenReady && state == Player.STATE_BUFFERING
         // Thumbnail and scan work waits while a video is starting.
         PlaybackPriority.report(loading, now)
+        // A picture is being decoded right now: thumbnail work then runs one frame at a time (see ThumbnailStore).
+        PlaybackPriority.videoPlaying = player.isPlaying && player.videoFormat != null
         if (state == Player.STATE_READY) {
             recovery.onHealthy()
             if (gaveUp.value != null) gaveUp.value = null
@@ -121,12 +125,15 @@ class HipoPlaybackService : MediaSessionService() {
         }
     }
 
-    /** Closes the source and opens it again. stop() keeps the queue; prepare() clears an error and starts a new load. */
+    /**
+     * Closes the source and opens it again. stop() keeps the queue; prepare() clears an error and starts a new load.
+     * playWhenReady is left as it was: a recovery must not start a video the user had paused (an IO error can
+     * arrive while paused), and a playing one keeps playing.
+     */
     private fun reopen(index: Int, positionMs: Long) {
         player.stop()
         player.seekTo(index, positionMs)
         player.prepare()
-        player.play()
     }
 
     override fun onCreate() {
@@ -187,11 +194,10 @@ class HipoPlaybackService : MediaSessionService() {
     private fun shutdownForExit() {
         PlaybackLog.command("exit", "service shutdown")
         saveCurrent()
-        // Under the writer's lock: a write that already started finishes first, so the forget below is the last word.
-        synchronized(queueLock) {
-            exiting = true
-            forgetSavedQueue(prefs)
-        }
+        // From here every write that has not started yet does nothing; the forget is queued behind the one in flight.
+        exiting = true
+        forgetSavedQueue(prefs)
+        forgetSavedQueueInDatabase(app, queueWriter)
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(watchTick)
         PlaybackPriority.reset()
@@ -205,6 +211,8 @@ class HipoPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         PlaybackLog.player("service destroyed", "exiting=$exiting")
+        // Views drawing on this player must let go of it before it is released.
+        onRendererReleasing?.invoke()
         if (instance === this) instance = null
         if (!exiting) saveCurrent()
         handler.removeCallbacks(ticker)
@@ -231,7 +239,7 @@ class HipoPlaybackService : MediaSessionService() {
             val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             app.scope.launch {
                 try {
-                    val saved = readSavedQueue(prefs) ?: throw IllegalStateException("No saved queue")
+                    val saved = app.db.playback().savedQueue() ?: readSavedQueue(prefs) ?: throw IllegalStateException("No saved queue")
                     val byId = app.db.videos().getMany(saved.ids).associateBy { it.id }
                     val videos = saved.ids.mapNotNull { byId[it] }.filter { it.available && it.status().usable }
                     val start = videos.indexOfFirst { it.id == saved.ids[saved.index] }
@@ -267,12 +275,15 @@ class HipoPlaybackService : MediaSessionService() {
 
         // The picture reached a surface. The controller side cannot see this event, so it is shared by media id.
         override fun onRenderedFirstFrame() {
+            // A frame after a decoder error means the decoder recovered by itself (decoder fallback): the error is over.
+            codecError.value = null
             renderedFrame.value = player.currentMediaItem?.mediaId
             PlaybackLog.player("firstFrame", "media=${player.currentMediaItem?.mediaId}")
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             renderedFrame.value = null
+            codecError.value = null
             PlaybackLog.player("mediaItem", "${mediaItem?.mediaId} reason=${transitionReason(reason)}")
         }
 
@@ -359,10 +370,9 @@ class HipoPlaybackService : MediaSessionService() {
     private fun persistQueue() {
         if (exiting || player.mediaItemCount == 0) return
         val count = player.mediaItemCount
-        val state = QueueStore.encodeState(
-            player.currentMediaItemIndex.coerceIn(0, count - 1),
-            player.currentPosition.coerceAtLeast(0),
-        )
+        val index = player.currentMediaItemIndex.coerceIn(0, count - 1)
+        val mediaId = player.getMediaItemAt(index).mediaId
+        val position = player.currentPosition.coerceAtLeast(0)
         val ids = if (queueDirty) {
             queueDirty = false
             (0 until count).map { player.getMediaItemAt(it).mediaId }
@@ -371,13 +381,25 @@ class HipoPlaybackService : MediaSessionService() {
         }
         try {
             queueWriter.execute {
-                // Encode before taking the lock, so Exit never waits for the slow part.
-                val encoded = ids?.let { QueueStore.encodeIds(it) }
-                synchronized(queueLock) {
-                    if (exiting) return@synchronized
-                    val edit = prefs.edit()
-                    if (encoded != null) edit.putString(QUEUE_IDS_KEY, encoded).remove(QUEUE_KEY)
-                    edit.putString(QUEUE_STATE_KEY, state).apply()
+                if (exiting) return@execute
+                try {
+                    runBlocking {
+                        val dao = app.db.playback()
+                        // The queue first, then the position that points into it: a cut-short write leaves the old
+                        // state row beside the new queue, and QueueAssembly realigns that by media id.
+                        if (ids != null) dao.replaceQueue(ids)
+                        if (exiting) return@runBlocking
+                        dao.upsertState(PlaybackStateRow(1, mediaId, index, position, System.currentTimeMillis()))
+                    }
+                    // The older SharedPreferences copy is no longer read once Room holds the queue; drop it once.
+                    if (!legacyCleared) {
+                        legacyCleared = true
+                        forgetSavedQueue(prefs)
+                    }
+                } catch (e: Exception) {
+                    // Never let a storage hiccup take playback down; the next change or tick writes again.
+                    PlaybackLog.player("queue save failed", "${e::class.java.simpleName}: ${e.message}")
+                    if (ids != null) handler.post { queueDirty = true }
                 }
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
@@ -386,6 +408,8 @@ class HipoPlaybackService : MediaSessionService() {
         }
     }
 
+    @Volatile private var legacyCleared = false
+
     /** Decoder and picture diagnostics. Continued sound does not mean the video is healthy; these lines show whether it is. */
     private val diagnostics = object : AnalyticsListener {
         override fun onVideoDecoderInitialized(
@@ -393,10 +417,16 @@ class HipoPlaybackService : MediaSessionService() {
             decoderName: String,
             initializedTimestampMs: Long,
             initializationDurationMs: Long,
-        ) = PlaybackLog.player("videoDecoder", "$decoderName init=${initializationDurationMs}ms media=${player.currentMediaItem?.mediaId}")
+        ) {
+            lastDecoder = decoderName
+            PlaybackLog.player("videoDecoder", "$decoderName init=${initializationDurationMs}ms media=${player.currentMediaItem?.mediaId}")
+        }
 
-        override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) =
-            PlaybackLog.player("videoCodecError", "${videoCodecError::class.java.simpleName}: ${videoCodecError.message}")
+        override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
+            val id = player.currentMediaItem?.mediaId
+            codecError.value = CodecError(id, afterFirstFrame = renderedFrame.value == id && id != null, System.currentTimeMillis())
+            PlaybackLog.player("videoCodecError", "media=$id afterFirstFrame=${codecError.value?.afterFirstFrame} ${videoCodecError::class.java.simpleName}: ${videoCodecError.message}")
+        }
 
         override fun onVideoInputFormatChanged(
             eventTime: AnalyticsListener.EventTime,
@@ -441,11 +471,35 @@ class HipoPlaybackService : MediaSessionService() {
 
     companion object {
         internal const val PREFS = "player"
+        internal const val EXTRA_HAS_PICTURE = "hasPicture"
         /**
          * The media id whose first video frame was drawn, or null. The service and the UI share one process, so a
          * plain flow carries it; [PlaybackManager] compares it with what is playing to find a missing picture.
          */
         internal val renderedFrame = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+        /** A video decoder error: which media, and whether a frame had already been drawn (a different failure). */
+        internal data class CodecError(val mediaId: String?, val afterFirstFrame: Boolean, val atMs: Long)
+
+        internal val codecError = kotlinx.coroutines.flow.MutableStateFlow<CodecError?>(null)
+
+        /** The video decoder that was last initialised, for diagnostics. */
+        @Volatile internal var lastDecoder: String = ""
+
+        /**
+         * Set by the one PlaybackManager. Called on the main thread just before the player is released, so a view
+         * that draws on it lets go first.
+         */
+        @Volatile internal var onRendererReleasing: (() -> Unit)? = null
+
+        /**
+         * The playback session's own player, for the one view that draws the picture. The service and the UI share a
+         * process, so the view can be bound to it directly: the surface is then handed over synchronously, and ExoPlayer
+         * guarantees its renderers have let go of a surface before the view's surface is destroyed. Through the
+         * MediaController the hand-over is an asynchronous IPC message and carries no such guarantee. Commands still go
+         * through the controller, and this is the same single ExoPlayer, never a second one. Main thread only.
+         */
+        internal fun rendererPlayer(): Player? = instance?.player
 
         /** The media id that every recovery step failed for, or null. The screens turn it into "Still loading, press play". */
         internal val gaveUp = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
@@ -473,6 +527,22 @@ class HipoPlaybackService : MediaSessionService() {
             QueueStore.decodeSplit(prefs.getString(QUEUE_IDS_KEY, null), prefs.getString(QUEUE_STATE_KEY, null))
                 ?: QueueStore.decode(prefs.getString(QUEUE_KEY, null))
 
+        /** Clears the Room copy of the saved queue. Queued on [writer] when there is one, so it runs after any write in flight. */
+        internal fun forgetSavedQueueInDatabase(app: HipoApp, writer: java.util.concurrent.Executor?) {
+            val job = Runnable {
+                try {
+                    runBlocking { app.db.playback().forget() }
+                } catch (e: Exception) {
+                    PlaybackLog.player("forget failed", "${e::class.java.simpleName}: ${e.message}")
+                }
+            }
+            try {
+                if (writer != null) writer.execute(job) else Thread(job, "hipo-forget").apply { isDaemon = true }.start()
+            } catch (e: java.util.concurrent.RejectedExecutionException) {
+                Thread(job, "hipo-forget").apply { isDaemon = true }.start()
+            }
+        }
+
         /** Removes every form of the saved queue, so nothing can bring it back. */
         internal fun forgetSavedQueue(prefs: android.content.SharedPreferences) {
             prefs.edit().remove(QUEUE_KEY).remove(QUEUE_IDS_KEY).remove(QUEUE_STATE_KEY).apply()
@@ -491,6 +561,7 @@ class HipoPlaybackService : MediaSessionService() {
                 running.shutdownForExit()
             } else {
                 forgetSavedQueue(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
+                forgetSavedQueueInDatabase(context.applicationContext as HipoApp, null)
             }
         }
 
@@ -533,7 +604,12 @@ class HipoPlaybackService : MediaSessionService() {
         fun mediaItem(v: Video): MediaItem = MediaItem.Builder()
             .setMediaId(v.id)
             .setUri(Uri.parse(v.uri))
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(v.name).build())
+            .setMediaMetadata(
+                MediaMetadata.Builder().setTitle(v.name)
+                    // The controller side cannot see the library: it learns from here whether a picture is expected.
+                    .setExtras(Bundle().apply { putBoolean(EXTRA_HAS_PICTURE, v.hasPicture) })
+                    .build(),
+            )
             .build()
     }
 }
