@@ -44,6 +44,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -62,11 +63,15 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
     // A phone has room for fewer buttons; tapping the picture or title still expands.
     val compact = isCompact()
 
-    // Keeps the position bar moving; the session itself only reports changes.
-    LaunchedEffect(Unit) {
-        while (true) {
-            manager.refresh()
-            delay(500)
+    // Keeps the position bar moving; the session itself only reports changes. It stops while the
+    // app is in the background, so nothing polls for a screen nobody sees.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                manager.refresh()
+                delay(500)
+            }
         }
     }
 
@@ -98,6 +103,7 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
                 Text(
                     when {
                         state.error != null -> "Cannot play this video"
+                        state.audioOnlyFallback -> "Sound only: this device cannot show the picture"
                         state.buffering -> "Loading..."
                         state.playing -> "Playing"
                         state.ended -> "Finished"

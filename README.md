@@ -2,7 +2,7 @@
 
 Your TV. Your Videos. Your Entertainment.
 
-Version 0.7.0. A work in progress that has not yet been verified on TV hardware.
+Version 0.7.1. A work in progress that has not yet been verified on TV hardware.
 
 ## Implemented
 - MediaStore and authorized-folder scanning, rescan on storage connect/remove

@@ -41,6 +41,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -106,6 +111,7 @@ internal fun NavRail(
     homeButton: FocusRequester,
     currentItem: FocusRequester,
     onFocusChange: (Boolean) -> Unit,
+    onNavigate: () -> Unit,
     onTogglePin: () -> Unit,
     onSelect: (Section) -> Unit,
 ) {
@@ -127,7 +133,12 @@ internal fun NavRail(
     }
     Column(
         modifier.width(width).fillMaxHeight().background(panel)
-            .onFocusChanged { onFocusChange(it.hasFocus) },
+            .onFocusChanged { onFocusChange(it.hasFocus) }
+            .onPreviewKeyEvent { e ->
+                // Moving inside a closed rail opens it again, after a destination was chosen.
+                if (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionUp || e.key == Key.DirectionDown)) onNavigate()
+                false
+            },
     ) {
         Box(Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
             if (expanded) {
