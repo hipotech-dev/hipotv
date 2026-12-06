@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-class QueueStoreTest {
+class QueueStoreSplitTest {
     private val ids = listOf("primary|Movies/a b.mp4", "usb-1|TV/ü ñ.mkv", "primary|x=1&y=2.mp4")
 
     @Test fun legacyFormRoundTrips() {

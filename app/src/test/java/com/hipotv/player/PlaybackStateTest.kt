@@ -77,6 +77,24 @@ class PlaybackStateTest {
         assertEquals(1, s.index)
         assertEquals(3, s.count)
     }
+
+    // ---- one rule for the play/pause button on every screen ----
+
+    @Test fun showsPlayingOnlyWhenPlayingAndNotStalled() {
+        assertTrue(PlaybackState.from(snap()).showsPlaying)
+        assertFalse(PlaybackState.from(snap(playWhenReady = false)).showsPlaying)
+        assertFalse(PlaybackState.from(snap(state = Player.STATE_ENDED)).showsPlaying)
+        assertFalse(PlaybackState.from(snap(state = Player.STATE_IDLE)).showsPlaying)
+        assertFalse("an error is never shown as playing", PlaybackState.from(snap(error = "ERROR_CODE_DECODING_FAILED")).showsPlaying)
+        assertFalse(PlaybackState.from(snap(state = Player.STATE_BUFFERING)).copy(loadingStalled = true).showsPlaying)
+    }
+
+    @Test fun errorStateIsTheSameForBothScreens() {
+        // Both the mini-player and the full-screen player read these two values from the same state.
+        val s = PlaybackState.from(snap(error = "ERROR_CODE_IO_FILE_NOT_FOUND"))
+        assertFalse(s.showsPlaying)
+        assertEquals(PlaybackPhase.ERROR, s.phase)
+    }
 }
 
 class QueueStoreTest {
@@ -114,23 +132,5 @@ class ProgressPersistenceTest {
     @Test fun unknownDurationStoresPositionAfterFiveSeconds() {
         assertEquals(Rules.ProgressUpdate(60_000, false), Rules.progressUpdate(60_000, 0))
         assertNull(Rules.progressUpdate(1_000, 0))
-    }
-
-    // ---- one rule for the play/pause button on every screen ----
-
-    @Test fun showsPlayingOnlyWhenPlayingAndNotStalled() {
-        assertTrue(PlaybackState.from(snap()).showsPlaying)
-        assertFalse(PlaybackState.from(snap(playWhenReady = false)).showsPlaying)
-        assertFalse(PlaybackState.from(snap(state = Player.STATE_ENDED)).showsPlaying)
-        assertFalse(PlaybackState.from(snap(state = Player.STATE_IDLE)).showsPlaying)
-        assertFalse("an error is never shown as playing", PlaybackState.from(snap(error = "ERROR_CODE_DECODING_FAILED")).showsPlaying)
-        assertFalse(PlaybackState.from(snap(state = Player.STATE_BUFFERING)).copy(loadingStalled = true).showsPlaying)
-    }
-
-    @Test fun errorStateIsTheSameForBothScreens() {
-        // Both the mini-player and the full-screen player read these two values from the same state.
-        val s = PlaybackState.from(snap(error = "ERROR_CODE_IO_FILE_NOT_FOUND"))
-        assertFalse(s.showsPlaying)
-        assertEquals(PlaybackPhase.ERROR, s.phase)
     }
 }
