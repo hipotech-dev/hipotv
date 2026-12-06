@@ -228,8 +228,10 @@ fun HipoScreen(
     val focusContent: () -> Unit = {
         scope.launch {
             repeat(2) { withFrameNanos { } }
-            val moved = runCatching { contentFocus.requestFocus() }.getOrDefault(false)
-            if (!moved && railFocused) focusManager.moveFocus(FocusDirection.Right)
+            runCatching { contentFocus.requestFocus() }
+            withFrameNanos { }
+            // If the request did not take focus out of the sidebar, step out of it to the right.
+            if (railFocused) focusManager.moveFocus(FocusDirection.Right)
         }
     }
     val shifted = pinned || !autoHide
