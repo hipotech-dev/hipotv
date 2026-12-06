@@ -183,3 +183,28 @@ class SurfaceOwnershipRegressionTest {
         assertEquals("mini", owner.current)
     }
 }
+
+class UnhealthySessionStartTest {
+    private val queue = listOf("a", "b")
+
+    @Test fun choosingTheStuckVideoAgainRestartsItInsteadOfShowingTheDeadSession() {
+        assertEquals(StartAction.REPLACE, PlayerStartPolicy.decide("a", queue, "a", queue, false, sessionHealthy = false))
+    }
+
+    @Test fun aHealthySessionIsStillJustAttached() {
+        assertEquals(StartAction.ATTACH, PlayerStartPolicy.decide("a", queue, "a", queue, false, sessionHealthy = true))
+    }
+
+    @Test fun expandingTheMiniPlayerAlwaysAttaches() {
+        assertEquals(StartAction.ATTACH, PlayerStartPolicy.decide("a", queue, null, emptyList(), false, sessionHealthy = false))
+    }
+
+    @Test fun resettingTheWatchdogStartsLoadingFromZero() {
+        val w = LoadingWatchdog(limitMs = 1000)
+        w.stalled(true, 0)
+        assertTrue(w.stalled(true, 1000))
+        w.reset()
+        assertFalse(w.stalled(true, 1500))
+        assertTrue(w.stalled(true, 2500))
+    }
+}

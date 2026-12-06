@@ -51,7 +51,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 @Stable
 class HoverPreview(
     private val context: Context,
-    /** True while the main session shows a decoded picture. A second video decoder is not started then. */
+    /** True while the main session has video or is loading. A second video decoder is not started then. */
     private val mainShowsPicture: () -> Boolean,
     /** True while the main session is producing sound. Preview audio stays off then so two sources never overlap. */
     private val mainIsPlaying: () -> Boolean,

@@ -203,8 +203,9 @@ fun HipoScreen(
 
     // Opening the player ends any preview first, so its audio and decoder are gone before the player starts.
     val play: (List<Video>, Video, Boolean, StartMode) -> Unit = { list, video, shuffle, mode ->
+        // Release the preview player completely, so its decoder is free before the real player opens.
         preview.onOpen(video.id)
-        preview.stop("player opening")
+        preview.shutdown("player opening")
         onPlay(list, video, shuffle, mode)
     }
 

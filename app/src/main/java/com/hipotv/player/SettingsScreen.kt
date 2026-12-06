@@ -55,6 +55,8 @@ internal fun SettingsScreen(
     val message by model.message.collectAsStateWithLifecycle()
     var background by remember { mutableStateOf(PlaybackSettings.continueInBackground(context)) }
     var confirming by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
+    if (showLog) PlaybackLogDialog { showLog = false }
     val s = HipoSettings
     if (confirming) {
         ExitDialog(onConfirm = { confirming = false; onExit() }, onCancel = { confirming = false })
@@ -182,6 +184,11 @@ internal fun SettingsScreen(
             item { SettingRow("Grant storage access", "Needed to find videos on this device", "") { onGrant() } }
         }
 
+        item { Group("DIAGNOSTICS") }
+        item {
+            SettingRow("Playback log", "The last playback events. Photograph it if playback misbehaves", "") { showLog = true }
+        }
+
         item { Group("APPLICATION") }
         item {
             SettingRow("Confirm before exit", "Ask before Exit HipoTV closes the app", onOff(s.confirmExit.value), on = s.confirmExit.value) {
@@ -194,6 +201,28 @@ internal fun SettingsScreen(
                 "Stops playback, removes the notification and closes the app. The Home button does not do this",
                 "",
             ) { if (s.confirmExit.value) confirming = true else onExit() }
+        }
+    }
+}
+
+/** The recent playback events, newest first, so a problem on a TV without a computer can still be reported. */
+@Composable
+private fun PlaybackLogDialog(onClose: () -> Unit) {
+    val lines = remember {
+        PlaybackLog.recent().takeLast(26).asReversed().map { e ->
+            "${e.kind.name.take(3).lowercase()} ${e.source} ${e.what}${if (e.detail.isEmpty()) "" else " " + e.detail}"
+        }
+    }
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text("Playback log  (session ${PlaybackLog.sessionId}, newest first)", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            if (lines.isEmpty()) Text("Nothing recorded yet.", color = Muted, fontSize = 13.sp)
+            for (line in lines) {
+                Text(line, color = Color.White, fontSize = 11.sp, maxLines = 2, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            }
         }
     }
 }

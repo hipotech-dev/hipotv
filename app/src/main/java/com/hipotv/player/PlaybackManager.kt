@@ -213,10 +213,14 @@ class PlaybackManager(private val app: Application) {
         })
     }
 
-    /** True while the session is showing a decoded picture right now. Used to keep previews off a busy decoder. */
+    /**
+     * True while a session holds, or is about to hold, a video decoder: it has a video track, or it is
+     * still loading and does not know yet. TV boxes have few hardware decoders, and a preview taking one
+     * while the player opens a file is a way to get a load that never finishes. Audio-only sessions are fine.
+     */
     fun isPlayingVideoPicture(): Boolean {
         val s = _state.value
-        return s.active && s.playing && s.hasVideoTrack && s.videoSelected
+        return s.active && (s.hasVideoTrack || s.buffering)
     }
 
     fun refresh() {
@@ -257,6 +261,24 @@ class PlaybackManager(private val app: Application) {
 
     fun queueIds(c: MediaController): List<String> = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }
 
+    /** True when the session is idle, finished, failed or stuck loading: not something to attach to. */
+    fun isUnhealthy(c: Player): Boolean =
+        c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED ||
+            c.playerError != null || _state.value.loadingStalled
+
+    /**
+     * A real retry for a failed or stuck load. prepare() alone does nothing on a player that is already
+     * "preparing", so the source is closed first (stop keeps the queue and the position) and opened again.
+     */
+    fun retry(source: String = "ui") {
+        val c = controller?.takeIf { it.isConnected } ?: return
+        PlaybackLog.command(source, "retry", "stop + prepare + play at ${c.currentPosition}")
+        watchdog.reset()
+        c.stop()
+        c.prepare()
+        c.play()
+    }
+
     fun togglePlayPause(source: String = "ui") {
         val c = controller ?: return
         when {
@@ -264,7 +286,8 @@ class PlaybackManager(private val app: Application) {
                 PlaybackLog.command(source, "seekTo", "0 (restart after end)")
                 c.seekTo(0); c.play()
             }
-            c.playWhenReady && c.playerError == null && !_state.value.loadingStalled -> {
+            c.playerError != null || _state.value.loadingStalled -> retry(source)
+            c.playWhenReady && c.playerError == null -> {
                 PlaybackLog.command(source, "pause", "user toggle")
                 c.pause()
             }
