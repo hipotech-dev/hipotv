@@ -1,20 +1,19 @@
 package com.hipotv.player
 
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.window.Dialog
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Animatable
-import android.content.Context
-import android.os.Build
-import android.os.Environment
-import android.os.storage.StorageManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -24,40 +23,48 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlin.random.Random
 
-private enum class Section(val title: String, val icon: ImageVector) {
+internal enum class Section(val title: String, val icon: ImageVector) {
     HOME("Home", Icons.Filled.Home),
     SEARCH("Search", Icons.Filled.Search),
     ALL("All Videos", Icons.Filled.VideoLibrary),
@@ -69,6 +76,8 @@ private enum class Section(val title: String, val icon: ImageVector) {
     CONTINUE("Continue Watching", Icons.Filled.PlayCircle),
     FAVORITES("Favorites", Icons.Filled.Favorite),
     HISTORY("Recently Played", Icons.Filled.History),
+    SETTINGS("Settings", Icons.Filled.Settings),
+    ABOUT("About HipoTV", Icons.Filled.Info),
 }
 
 private enum class Sort(val title: String) {
@@ -107,15 +116,6 @@ internal fun Modifier.remembered(memory: FocusMemory, key: String): Modifier {
     return focusRequester(requester).onFocusChanged { if (it.hasFocus) memory.last = key }
 }
 
-/** Names of mounted removable drives, or null where Android cannot report them. */
-private fun removableDrives(context: Context): List<String>? {
-    if (Build.VERSION.SDK_INT < 24) return null
-    val manager = context.getSystemService(Context.STORAGE_SERVICE) as StorageManager
-    return manager.storageVolumes
-        .filter { it.isRemovable && it.state.startsWith(Environment.MEDIA_MOUNTED) }
-        .map { it.getDescription(context) }
-}
-
 @Composable
 fun HipoScreen(
     model: MainViewModel,
@@ -128,6 +128,7 @@ fun HipoScreen(
     onAddFolder: () -> Unit,
     onGrantFiles: () -> Unit,
 ) {
+    val context = LocalContext.current
     val stored by model.videos.collectAsStateWithLifecycle()
     val scanning by model.scanning.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
@@ -148,11 +149,84 @@ fun HipoScreen(
     val loading = stored == null || (scanning && all.isEmpty())
     val memory = remember { FocusMemory() }
     val homeButton = remember { FocusRequester() }
+    val railCurrent = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+
+    // --- Startup intro: it overlays a home screen that is already being built. ---
+    val showIntro = remember { !Startup.consumed && HipoSettings.startupAnimation.value }
+    var introDone by remember { mutableStateOf(!showIntro) }
+    LaunchedEffect(Unit) {
+        if (!Startup.consumed) {
+            Startup.consumed = true
+            if (HipoSettings.startupSound.value) StartupSound.play(context, HipoSettings.volume)
+        }
+    }
+
+    // --- Hover preview: one player, released whenever the screen is not showing cards. ---
+    val manager = remember { (context.applicationContext as HipoApp).playback }
+    val preview = remember {
+        HoverPreview(context.applicationContext, scope) {
+            HipoSettings.previewAutoplay.value && !manager.state.value.active
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, preview) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) preview.stop() }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            preview.stop()
+        }
+    }
+    LaunchedEffect(selected, section, introDone, HipoSettings.previewAutoplay.value) {
+        if (selected != null || section != Section.HOME || !introDone || !HipoSettings.previewAutoplay.value) preview.stop()
+    }
+
+    // --- Hero banner ---
+    val seed = rememberSaveable { Random.nextLong() }
+    val hero = remember { HeroState(scope) }
+    val homeList = rememberLazyListState()
+    val byId = remember(all) { all.associateBy { it.id } }
+    val heroPick = remember(all, seed) { Library.heroPick(all, Random(seed)) }
+    val followed = hero.followedId?.let { byId[it] }
+    val heroVideo = followed ?: heroPick?.video
+    val heroFollowing = followed != null && followed.id != heroPick?.video?.id
+    val heroOn = HipoSettings.heroBanner.value && section == Section.HOME && heroVideo != null && !loading
+    val scrolledPast by remember { derivedStateOf { homeList.firstVisibleItemIndex > 0 } }
+
+    // --- Sidebar ---
+    val autoHide = HipoSettings.sidebarAutoHide.value
+    val pinned = HipoSettings.sidebarPinned.value
+    val delayStep = HipoSettings.sidebarDelay.value
+    var railFocused by remember { mutableStateOf(false) }
+    var railOpen by remember { mutableStateOf(!autoHide || pinned) }
+    LaunchedEffect(railFocused, pinned, autoHide, delayStep) {
+        if (railFocused || pinned || !autoHide) {
+            railOpen = true
+        } else {
+            delay(HipoSettings.collapseDelayMs)
+            railOpen = false
+        }
+    }
+    val shifted = pinned || !autoHide
+    val contentStart by animateDpAsState(
+        if (shifted) RAIL_OPEN else RAIL_CLOSED,
+        if (HipoSettings.sidebarAnimation.value && !HipoSettings.reducedMotion.value) tween(240) else tween(0),
+        label = "contentStart",
+    )
 
     // A remote needs a starting point; on a phone a focus outline would only be noise.
-    LaunchedEffect(Unit) {
+    var startFocusDone by remember { mutableStateOf(false) }
+    LaunchedEffect(introDone, loading, heroOn) {
+        if (!introDone || startFocusDone || compact || loading) return@LaunchedEffect
         withFrameNanos { }
-        if (!compact) runCatching { homeButton.requestFocus() }
+        if (heroOn) {
+            memory.last = HERO_PLAY
+            memory.restore()
+        } else {
+            runCatching { homeButton.requestFocus() }
+        }
+        startFocusDone = true
     }
     LaunchedEffect(resumeCount) { memory.restore() }
     // The file manager changed videos on storage.
@@ -176,195 +250,217 @@ fun HipoScreen(
         more = false
     }
 
-    val page: @Composable (Modifier) -> Unit = { modifier ->
-                Column(modifier.padding(horizontal = if (compact) 12.dp else 20.dp).padding(top = if (compact) 8.dp else 14.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            section.title,
-                            color = Color.White,
-                            fontSize = if (compact) 20.sp else 26.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        HeaderButton(Icons.Filled.Search, "Search", !compact) { section = Section.SEARCH }
-                        if (scanning) HeaderButton(Icons.Filled.Close, "Cancel scan", !compact) { model.cancelScan() }
-                        else HeaderButton(Icons.Filled.Refresh, "Scan", !compact) { model.scan() }
-                        HeaderButton(Icons.Filled.CreateNewFolder, "Add folder", !compact) { onAddFolder() }
-                        if (!model.scanner.hasPermission()) {
-                            HeaderButton(Icons.Filled.LockOpen, "Grant access", !compact) { onGrant() }
-                        }
-                    }
-                    if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
-                    Text(
-                        message,
-                        color = Faint,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
+    val header: @Composable (String?) -> Unit = { title ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (title != null) {
+                Text(
+                    title,
+                    color = Color.White,
+                    fontSize = if (compact) 20.sp else 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            HeaderButton(Icons.Filled.Search, "Search", !compact) { go(Section.SEARCH) }
+            if (scanning) HeaderButton(Icons.Filled.Close, "Cancel scan", !compact) { model.cancelScan() }
+            else HeaderButton(Icons.Filled.Refresh, "Scan", !compact) { model.scan() }
+            HeaderButton(Icons.Filled.CreateNewFolder, "Add folder", !compact) { onAddFolder() }
+            if (!model.scanner.hasPermission()) {
+                HeaderButton(Icons.Filled.LockOpen, "Grant access", !compact) { onGrant() }
+            }
+            HeaderButton(Icons.Filled.Settings, "Settings", !compact) { go(Section.SETTINGS) }
+        }
+    }
 
-                    PageTransition(Triple(section, playlist, customId)) {
-                    if (loading && section != Section.FILES && section != Section.PLAYLISTS) SkeletonGrid()
-                    else when (section) {
-                        Section.HOME -> Home(
-                            all,
-                            scanning,
-                            memory,
-                            open,
-                            playlists,
-                            entries,
-                            seeAll = { section = it },
-                            openCustom = {
-                                customId = it
-                                section = Section.PLAYLISTS
-                            },
-                            openAuto = {
-                                playlist = it
-                                section = Section.PLAYLISTS
-                            },
-                        )
-                        Section.SEARCH -> {
-                            OutlinedTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                label = { Text("Search names, folders and extensions") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            val results = remember(all, query) { Library.search(all, query) }
-                            Heading("Results (${results.size})")
-                            Grid(results, "search", memory, open)
-                        }
-                        Section.PLAYLISTS -> PlaylistsScreen(
-                            model = model,
-                            all = all,
-                            playlists = playlists,
-                            entries = entries,
-                            customId = customId,
-                            autoTitle = playlist,
-                            onOpenCustom = { customId = it },
-                            onOpenAuto = { playlist = it },
-                            memory = memory,
-                            open = open,
-                            onPlayAll = { list, shuffle ->
-                                val first = if (shuffle) list.random() else list.first()
-                                onPlay(list, first, shuffle, StartMode.ASK)
-                            },
-                        )
-                        Section.FILES -> FilesScreen(
-                            model = files,
-                            resumeCount = resumeCount,
-                            scanning = scanning,
-                            onGrant = onGrantFiles,
-                            onPlay = { list, video -> onPlay(list, video, false, StartMode.ASK) },
-                        )
-                        else -> {
-                            val natural = section == Section.RECENT || section == Section.CONTINUE ||
-                                section == Section.HISTORY
-                            val shown = remember(all, section, sort, filter) {
-                                val base = when (section) {
-                                    Section.INTERNAL -> Library.internal(all)
-                                    Section.EXTERNAL -> Library.external(all)
-                                    Section.FAVORITES -> Library.favorites(all)
-                                    Section.RECENT -> Library.recentlyAdded(all)
-                                    Section.CONTINUE -> Library.continueWatching(all)
-                                    Section.HISTORY -> Library.history(all)
-                                    else -> all
-                                }
-                                if (natural) {
-                                    base
-                                } else {
-                                    sorted(
-                                        when (filter) {
-                                            Filter.ALL -> base
-                                            Filter.UNWATCHED -> base.filter { !it.watched }
-                                            Filter.WATCHED -> base.filter { it.watched }
-                                        },
-                                        sort,
-                                    )
-                                }
+    val page: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.padding(horizontal = if (compact) 12.dp else 20.dp).padding(top = if (compact) 8.dp else 14.dp)) {
+            header(if (section == Section.HOME) null else section.title)
+            if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp), color = Accent)
+            // The home page stays quiet unless something is happening.
+            if (scanning || section != Section.HOME) {
+                Text(
+                    message,
+                    color = Faint,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+
+            PageTransition(Triple(section, playlist, customId)) {
+                if (loading && section != Section.FILES && section != Section.PLAYLISTS &&
+                    section != Section.SETTINGS && section != Section.ABOUT
+                ) {
+                    SkeletonGrid()
+                } else when (section) {
+                    Section.HOME -> Home(
+                        all = all,
+                        scanning = scanning,
+                        listState = homeList,
+                        seed = seed,
+                        hero = if (heroOn) heroVideo else null,
+                        heroLabel = heroLabel(heroPick?.reason, heroFollowing),
+                        memory = memory,
+                        preview = preview,
+                        onFollow = { if (HipoSettings.heroBanner.value) hero.follow(it) },
+                        onHeroPlay = { video, mode -> onPlay(all, video, false, mode) },
+                        onFavorite = { model.toggleFavorite(it) },
+                        open = open,
+                        custom = playlists,
+                        entries = entries,
+                        seeAll = { section = it },
+                        openCustom = {
+                            customId = it
+                            section = Section.PLAYLISTS
+                        },
+                        openAuto = {
+                            playlist = it
+                            section = Section.PLAYLISTS
+                        },
+                    )
+                    Section.SEARCH -> SearchScreen(all, query, { query = it }, memory, open)
+                    Section.SETTINGS -> SettingsScreen(model, scanning, onAddFolder, onGrant)
+                    Section.ABOUT -> AboutScreen(all)
+                    Section.PLAYLISTS -> PlaylistsScreen(
+                        model = model,
+                        all = all,
+                        playlists = playlists,
+                        entries = entries,
+                        customId = customId,
+                        autoTitle = playlist,
+                        onOpenCustom = { customId = it },
+                        onOpenAuto = { playlist = it },
+                        memory = memory,
+                        open = open,
+                        onPlayAll = { list, shuffle ->
+                            val first = if (shuffle) list.random() else list.first()
+                            onPlay(list, first, shuffle, StartMode.ASK)
+                        },
+                    )
+                    Section.FILES -> FilesScreen(
+                        model = files,
+                        resumeCount = resumeCount,
+                        scanning = scanning,
+                        onGrant = onGrantFiles,
+                        onPlay = { list, video -> onPlay(list, video, false, StartMode.ASK) },
+                    )
+                    else -> {
+                        val natural = section == Section.RECENT || section == Section.CONTINUE ||
+                            section == Section.HISTORY
+                        val shown = remember(all, section, sort, filter) {
+                            val base = when (section) {
+                                Section.INTERNAL -> Library.internal(all)
+                                Section.EXTERNAL -> Library.external(all)
+                                Section.FAVORITES -> Library.favorites(all)
+                                Section.RECENT -> Library.recentlyAdded(all)
+                                Section.CONTINUE -> Library.continueWatching(all)
+                                Section.HISTORY -> Library.history(all)
+                                else -> all
                             }
-                            val choices: @Composable RowScope.() -> Unit = {
-                                if (!natural) {
-                                    Chip("Sort: ${sort.title}") { sort = Sort.entries[(sort.ordinal + 1) % Sort.entries.size] }
-                                    Chip("Show: ${filter.title}") {
-                                        filter = Filter.entries[(filter.ordinal + 1) % Filter.entries.size]
-                                    }
-                                }
-                                Chip(if (listView) "Grid view" else "List view") { listView = !listView }
-                            }
-                            if (compact) {
-                                Text("${shown.size} videos", color = Muted)
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    content = choices,
+                            if (natural) {
+                                base
+                            } else {
+                                sorted(
+                                    when (filter) {
+                                        Filter.ALL -> base
+                                        Filter.UNWATCHED -> base.filter { !it.watched }
+                                        Filter.WATCHED -> base.filter { it.watched }
+                                    },
+                                    sort,
                                 )
-                            } else {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("${shown.size} videos", color = Muted, modifier = Modifier.weight(1f))
-                                    choices()
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            if (listView && shown.isNotEmpty()) {
-                                LazyColumn(
-                                    contentPadding = PaddingValues(vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    items(shown, key = { it.id }) { v ->
-                                        VideoRow(v, Modifier.remembered(memory, "${section.name}/${v.id}")) { open(shown, v) }
-                                    }
-                                }
-                            } else {
-                                Grid(shown, section.name, memory, open)
                             }
                         }
-                    }
+                        val choices: @Composable RowScope.() -> Unit = {
+                            if (!natural) {
+                                Chip("Sort: ${sort.title}") { sort = Sort.entries[(sort.ordinal + 1) % Sort.entries.size] }
+                                Chip("Show: ${filter.title}") {
+                                    filter = Filter.entries[(filter.ordinal + 1) % Filter.entries.size]
+                                }
+                            }
+                            Chip(if (listView) "Grid view" else "List view") { listView = !listView }
+                        }
+                        if (compact) {
+                            Text("${shown.size} videos", color = Muted)
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                content = choices,
+                            )
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("${shown.size} videos", color = Muted, modifier = Modifier.weight(1f))
+                                choices()
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        if (listView && shown.isNotEmpty()) {
+                            LazyColumn(
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(shown, key = { it.id }) { v ->
+                                    VideoRow(v, Modifier.remembered(memory, "${section.name}/${v.id}")) { open(shown, v) }
+                                }
+                            }
+                        } else {
+                            Grid(shown, section.name, memory, open)
+                        }
                     }
                 }
+            }
+        }
     }
 
     HipoTheme {
         Surface(Modifier.fillMaxSize(), color = Backdrop) {
             // Keeps content clear of a phone's status and navigation bars; TVs have none.
-            Box(Modifier.safeDrawingPadding()) {
+            Box(
+                Modifier.safeDrawingPadding().onPreviewKeyEvent { e ->
+                    // Menu opens the sidebar from anywhere.
+                    if (!compact && e.type == KeyEventType.KeyUp && e.key == Key.Menu) {
+                        runCatching { (if (section == Section.HOME) homeButton else railCurrent).requestFocus() }
+                        true
+                    } else {
+                        false
+                    }
+                },
+            ) {
                 if (compact) {
                     Column {
-                        page(Modifier.weight(1f).fillMaxWidth())
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            if (heroOn) HeroBackdrop(heroVideo, if (scrolledPast) 0.35f else 1f, Modifier.fillMaxWidth().fillMaxHeight(0.7f))
+                            page(Modifier.fillMaxSize())
+                        }
                         // Above the bottom bar, so neither covers the other.
                         MiniPlayer()
                         BottomBar(section, Modifier.focusRequester(homeButton), go) { more = true }
                     }
                 } else {
                     Column {
-                    Row(Modifier.weight(1f)) {
-                        LazyColumn(
-                            Modifier.width(196.dp).fillMaxHeight().background(NavBackground),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            item {
-                                Image(
-                                    painter = painterResource(R.drawable.logo),
-                                    contentDescription = "HipoTV",
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                                )
-                            }
-                            items(Section.entries) { s ->
-                                val base = if (s == Section.HOME) Modifier.focusRequester(homeButton) else Modifier
-                                NavItem(s, s == section, base) { go(s) }
-                            }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            if (heroOn) HeroBackdrop(heroVideo, if (scrolledPast) 0.35f else 1f, Modifier.fillMaxWidth().fillMaxHeight(0.78f))
+                            page(Modifier.fillMaxSize().padding(start = contentStart))
+                            NavRail(
+                                current = section,
+                                expanded = railOpen,
+                                pinned = shifted,
+                                modifier = Modifier.align(Alignment.CenterStart),
+                                homeButton = homeButton,
+                                currentItem = railCurrent,
+                                onFocusChange = { railFocused = it },
+                                onTogglePin = { HipoSettings.toggle(HipoSettings.sidebarPinned) },
+                                onSelect = go,
+                            )
                         }
-                        page(Modifier.weight(1f))
-                    }
-                    // Docked below the content, so it never covers a row or button.
-                    MiniPlayer()
+                        // Docked below the content, so it never covers a row or button.
+                        MiniPlayer()
                     }
                 }
             }
@@ -394,6 +490,9 @@ fun HipoScreen(
             if (video == null) {
                 LaunchedEffect(chosen.id) { close() }
             } else {
+                val related = remember(all, video.id) {
+                    all.filter { it.id != video.id && it.volume == video.volume && it.folder == video.folder }.take(12)
+                }
                 MediaDialog(
                     video = video,
                     playlists = playlists,
@@ -419,7 +518,16 @@ fun HipoScreen(
                         close()
                         onDelete(video)
                     },
+                    related = related,
+                    onOpenRelated = { other -> selected = (listOf(video) + related) to other },
                 )
+            }
+        }
+
+        if (!introDone) {
+            StartupIntro { skipped ->
+                if (skipped) StartupSound.stop()
+                introDone = true
             }
         }
     }
@@ -429,7 +537,7 @@ fun HipoScreen(
 internal fun Heading(text: String) {
     Text(
         text,
-        fontSize = 18.sp,
+        fontSize = 20.sp,
         fontWeight = FontWeight.SemiBold,
         color = Color.White,
         modifier = Modifier.padding(vertical = 8.dp),
@@ -454,7 +562,7 @@ private fun NavItem(section: Section, selected: Boolean, modifier: Modifier, onC
 @Composable
 private fun HeaderButton(icon: ImageVector, label: String, showLabel: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.tvClickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.tvClickable(fill = Color.Transparent, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -501,11 +609,12 @@ private fun BarItem(icon: ImageVector, label: String, selected: Boolean, modifie
     }
 }
 
-/** A short fade and rise whenever the page changes. */
+/** A short fade and rise whenever the page changes, unless transitions are off or motion is reduced. */
 @Composable
 private fun PageTransition(key: Any, content: @Composable ColumnScope.() -> Unit) {
-    val shown = remember(key) { Animatable(0f) }
-    LaunchedEffect(key) { shown.animateTo(1f, tween(220)) }
+    val animate = HipoSettings.interfaceTransitions.value && !HipoSettings.reducedMotion.value
+    val shown = remember(key) { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(key, animate) { if (animate) shown.animateTo(1f, tween(220)) else shown.snapTo(1f) }
     Column(
         Modifier.fillMaxSize().graphicsLayer {
             alpha = shown.value
@@ -516,115 +625,8 @@ private fun PageTransition(key: Any, content: @Composable ColumnScope.() -> Unit
 }
 
 @Composable
-private fun Home(
-    all: List<Video>,
-    scanning: Boolean,
-    memory: FocusMemory,
-    open: (List<Video>, Video) -> Unit,
-    custom: List<Playlist>,
-    entries: List<PlaylistVideo>,
-    seeAll: (Section) -> Unit,
-    openCustom: (Long) -> Unit,
-    openAuto: (String) -> Unit,
-) {
-    val context = LocalContext.current
-    val cardWidth = if (isCompact()) 172.dp else 216.dp
-    val drives = remember(all, scanning) { removableDrives(context) }
-    val rows = remember(all) {
-        listOf(
-            Section.CONTINUE to Library.continueWatching(all),
-            Section.RECENT to Library.recentlyAdded(all),
-            Section.INTERNAL to Library.internal(all),
-            Section.EXTERNAL to Library.external(all),
-            Section.FAVORITES to Library.favorites(all),
-            Section.HISTORY to Library.history(all),
-        ).filter { it.second.isNotEmpty() }
-    }
-    val playlists = remember(all) { Library.playlists(all) }
-    val byId = remember(all) { all.associateBy { it.id } }
-    val usb = when {
-        drives == null -> "USB status unavailable"
-        drives.isEmpty() -> "No USB or SD storage"
-        else -> "Connected: ${drives.joinToString()}"
-    }
-
-    LazyColumn(
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Text(
-                "${all.size} videos  •  ${Library.internal(all).size} internal  •  " +
-                    "${Library.external(all).size} external  •  $usb",
-                color = Muted,
-                fontSize = 12.sp,
-                modifier = Modifier.background(Secondary, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-        }
-        if (all.isEmpty()) {
-            item {
-                Text(
-                    "No videos yet. Connect a USB drive and choose Scan, " +
-                        "or choose Add folder to authorize a location.",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                )
-            }
-        }
-        items(rows, key = { it.first.name }) { (section, videos) ->
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Heading(section.title) }
-                    Chip("See all") { seeAll(section) }
-                }
-                LazyRow(
-                    contentPadding = PaddingValues(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    items(videos.take(20), key = { it.id }) { v ->
-                        VideoCard(v, Modifier.remembered(memory, "${section.name}/${v.id}").width(cardWidth)) {
-                            open(videos, v)
-                        }
-                    }
-                }
-            }
-        }
-        if (playlists.isNotEmpty()) {
-            item {
-                Heading("Playlists")
-                LazyRow(
-                    contentPadding = PaddingValues(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    items(custom, key = { "custom-${it.id}" }) { list ->
-                        val first = entries.filter { it.playlistId == list.id }
-                            .sortedBy { it.position }
-                            .firstNotNullOfOrNull { byId[it.videoId] }
-                        PlaylistCard(
-                            list.name,
-                            "My playlist",
-                            Modifier.remembered(memory, "home-my/${list.id}").width(cardWidth),
-                            first,
-                        ) { openCustom(list.id) }
-                    }
-                    items(playlists, key = { it.title }) { list ->
-                        PlaylistCard(
-                            list.title,
-                            "${list.videos.size} videos",
-                            Modifier.remembered(memory, "home-pl/${list.title}").width(cardWidth),
-                            list.videos.firstOrNull(),
-                        ) { openAuto(list.title) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun PlaylistCard(title: String, subtitle: String, modifier: Modifier, cover: Video?, onClick: () -> Unit) {
-    Column(modifier.tvClickable(scale = 1.05f, onClick = onClick)) {
+    Column(modifier.tvClickable(scale = 1.06f, onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Secondary), contentAlignment = Alignment.Center) {
             if (cover != null) Thumbnail(cover, Modifier.fillMaxSize())
             Icon(
@@ -648,10 +650,10 @@ internal fun Grid(videos: List<Video>, tag: String, memory: FocusMemory, open: (
         return
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (isCompact()) 150.dp else 196.dp),
+        columns = GridCells.Adaptive(gridCardMin()),
         contentPadding = PaddingValues(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         items(videos, key = { it.id }) { v ->
             VideoCard(v, Modifier.remembered(memory, "$tag/${v.id}")) { open(videos, v) }

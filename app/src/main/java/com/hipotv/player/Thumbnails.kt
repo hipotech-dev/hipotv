@@ -14,6 +14,8 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 private const val WIDTH = 480
+/** Hero banners and detail artwork fill the screen, so they need a sharper frame. */
+private const val WIDTH_LARGE = 1280
 private const val MAX_CACHE_BYTES = 150L * 1024 * 1024
 
 /** Thumbnails kept as small files, so each video is decoded once rather than on every launch. */
@@ -24,9 +26,12 @@ object ThumbnailStore {
 
     private fun folder(context: Context) = File(context.cacheDir, "thumbnails")
 
-    /** The saved picture for [video], made now if needed. Null when no frame can be read. */
-    suspend fun get(context: Context, video: Video): File? = withContext(Dispatchers.IO) {
-        val key = Rules.thumbnailKey(video.id, video.size)
+    /**
+     * The saved picture for [video], made now if needed. Null when no frame can be read. [large]
+     * asks for the sharper size, kept as a separate file so both sizes stay cached.
+     */
+    suspend fun get(context: Context, video: Video, large: Boolean = false): File? = withContext(Dispatchers.IO) {
+        val key = Rules.thumbnailKey(video.id, video.size) + if (large) "_l" else ""
         val target = File(folder(context), "$key.jpg")
         when {
             target.length() > 0 -> target
@@ -35,7 +40,7 @@ object ThumbnailStore {
                 if (target.length() > 0) {
                     target
                 } else {
-                    val made = create(context, video, target)
+                    val made = create(context, video, target, if (large) WIDTH_LARGE else WIDTH)
                     if (made == null) unreadable[key] = true
                     made
                 }
@@ -43,7 +48,7 @@ object ThumbnailStore {
         }
     }
 
-    private fun create(context: Context, video: Video, target: File): File? {
+    private fun create(context: Context, video: Video, target: File, width: Int): File? {
         val retriever = MediaMetadataRetriever()
         // Two cards can show the same video, so each attempt writes its own temporary file.
         val part = File(target.parentFile, "${target.name}.${System.nanoTime()}.part")
@@ -55,9 +60,9 @@ object ThumbnailStore {
                 Rules.thumbnailMs(duration) * 1000,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
             ) ?: return null
-            val small = if (frame.width <= WIDTH) frame else {
-                val height = (frame.height.toLong() * WIDTH / frame.width).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(frame, WIDTH, height, true)
+            val small = if (frame.width <= width) frame else {
+                val height = (frame.height.toLong() * width / frame.width).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(frame, width, height, true)
             }
             target.parentFile?.mkdirs()
             part.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 82, it) }

@@ -9,7 +9,12 @@ import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -77,6 +82,8 @@ fun MediaDialog(
     onOpenFolder: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
+    related: List<Video> = emptyList(),
+    onOpenRelated: (Video) -> Unit = {},
 ) {
     val context = LocalContext.current
     var page by remember { mutableStateOf(Page.MAIN) }
@@ -101,36 +108,54 @@ fun MediaDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         val compact = isCompact()
+        // Switching to a related video starts a fresh dialog, with Play focused again.
+        key(video.id) {
         Column(
-            Modifier.padding(12.dp).widthIn(max = 720.dp).fillMaxWidth()
+            Modifier.padding(12.dp).widthIn(max = 820.dp).fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp)).background(Panel)
-                .verticalScroll(rememberScrollState())
-                .padding(if (compact) 14.dp else 24.dp),
+                .verticalScroll(rememberScrollState()),
         ) {
-            val facts: @Composable () -> Unit = {
-                Column {
-                    Text(video.name, color = Color.White, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val summary = listOf(format, info.resolution, Rules.formatDuration(duration), size)
-                        .filter { it.isNotEmpty() }
-                    Text(summary.joinToString("  •  "), color = Muted)
-                    Text(storage, color = Muted)
-                    Text("/${video.folder}", color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (video.position > 0) {
-                        Text("Play resumes at ${Rules.formatDuration(video.position)}", color = Accent)
-                    }
+            // Artwork first: the picture is what you are choosing, the file details come second.
+            Box(Modifier.fillMaxWidth().aspectRatio(if (compact) 16f / 9f else 16f / 7f)) {
+                Thumbnail(video, Modifier.fillMaxSize())
+                LargeThumbnail(video, Modifier.fillMaxSize())
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(0.3f to Color.Transparent, 1f to Panel),
+                    ),
+                )
+                Column(Modifier.align(Alignment.BottomStart).padding(horizontal = if (compact) 14.dp else 24.dp, vertical = 12.dp)) {
+                    Text(
+                        video.name.substringBeforeLast('.'),
+                        color = Color.White,
+                        fontSize = if (compact) 20.sp else 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val summary = listOf(
+                        format,
+                        Rules.resolutionLabel(video.width, video.height).ifEmpty { info.resolution },
+                        Rules.formatDuration(duration),
+                        size,
+                    ).filter { it.isNotEmpty() }
+                    Text(summary.joinToString("  •  "), color = Muted, fontSize = 14.sp)
                 }
             }
-            if (compact) {
-                Thumbnail(video, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)))
-                Spacer(Modifier.height(10.dp))
-                facts()
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Thumbnail(video, Modifier.width(240.dp).height(135.dp).clip(RoundedCornerShape(12.dp)))
-                    facts()
+            if (video.position > 0 && duration > 0) {
+                Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0x66000000))) {
+                    Box(
+                        Modifier.fillMaxWidth((video.position.toFloat() / duration).coerceIn(0f, 1f))
+                            .fillMaxHeight().background(Accent),
+                    )
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Column(Modifier.padding(if (compact) 14.dp else 24.dp)) {
+            Text(storage, color = Muted)
+            if (video.position > 0) {
+                Text("Resumes at ${Rules.formatDuration(video.position)}", color = Accent)
+            }
+            Spacer(Modifier.height(14.dp))
 
             // The button that opened a sub-page gets focus again on return.
             val restore = remember { FocusRequester() }
@@ -146,9 +171,17 @@ fun MediaDialog(
                         page = target
                     }
                     val play: @Composable (Modifier) -> Unit = { m ->
-                        ActionButton(Icons.Filled.PlayCircle, "PLAY", m.then(at(Page.MAIN)), primary = true) {
-                            onPlay(StartMode.RESUME)
+                        ActionButton(
+                            Icons.Filled.PlayCircle,
+                            if (video.position > 0) "RESUME" else "PLAY",
+                            m.then(at(Page.MAIN)),
+                            primary = true,
+                        ) {
+                            onPlay(HipoSettings.defaultStartMode)
                         }
+                    }
+                    val fromStart: @Composable (Modifier) -> Unit = { m ->
+                        ActionButton(Icons.Filled.Replay, "FROM START", m) { onPlay(StartMode.BEGINNING) }
                     }
                     val favorite: @Composable (Modifier) -> Unit = { m ->
                         ActionButton(
@@ -170,11 +203,12 @@ fun MediaDialog(
                     val moreActions: @Composable (Modifier) -> Unit = { m ->
                         ActionButton(Icons.Filled.MoreHoriz, "MORE", m.then(at(Page.MORE))) { go(Page.MORE) }
                     }
-                    // Five buttons do not fit across a phone, so they wrap in the same order.
+                    // The buttons do not all fit across a phone, so they wrap in the same order.
+                    val start = if (video.position > 0) listOf(play, fromStart) else listOf(play)
                     val rows = if (compact) {
-                        listOf(listOf(play, favorite, playlist), listOf(details, moreActions))
+                        listOf(start, listOf(favorite, playlist), listOf(details, moreActions))
                     } else {
-                        listOf(listOf(play, favorite, playlist, details, moreActions))
+                        listOf(start + listOf(favorite, playlist, details, moreActions))
                     }
                     for (row in rows) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -225,7 +259,37 @@ fun MediaDialog(
                     }
                 }
             }
+            if (page == Page.MAIN && related.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("More from this folder", color = Muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                LazyRow(
+                    contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(related, key = { it.id }) { other ->
+                        RelatedCard(other) { onOpenRelated(other) }
+                    }
+                }
+            }
+            }
         }
+        }
+    }
+}
+
+/** A small card for a video from the same folder. */
+@Composable
+private fun RelatedCard(video: Video, onClick: () -> Unit) {
+    androidx.compose.foundation.layout.Column(Modifier.width(150.dp).tvClickable(scale = 1.06f, onClick = onClick)) {
+        Thumbnail(video, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        Text(
+            video.name.substringBeforeLast('.'),
+            color = Color.White,
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+        )
     }
 }
 
