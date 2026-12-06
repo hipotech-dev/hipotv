@@ -237,6 +237,8 @@ internal fun HeroContent(
                     },
                     if (video.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     active = video.favorite,
+                    // Next to two wide buttons there is no room for a label; the heart alone always fits.
+                    iconOnly = resumable && !compact,
                     modifier = Modifier.remembered(memory, HERO_FAVORITE),
                     onClick = onFavorite,
                 )
@@ -253,6 +255,7 @@ private fun HeroButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     active: Boolean = false,
+    iconOnly: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -283,11 +286,11 @@ private fun HeroButton(
             .clip(shape)
             .background(fill)
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
+            .padding(horizontal = if (iconOnly) 14.dp else 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-        Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Icon(icon, contentDescription = if (iconOnly) label else null, tint = tint, modifier = Modifier.size(22.dp))
+        if (!iconOnly) Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
