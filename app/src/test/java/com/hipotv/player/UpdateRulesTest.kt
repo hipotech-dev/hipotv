@@ -32,11 +32,11 @@ class UpdateRulesTest {
     // ---- version comparison ----
 
     @Test fun versionCodeDecidesNotNames() {
-        assertEquals(Verdict.UPDATE_AVAILABLE, UpdateRules.verdict(9, 10))
-        assertEquals(Verdict.UP_TO_DATE, UpdateRules.verdict(10, 10))
-        assertEquals(Verdict.INSTALLED_IS_NEWER, UpdateRules.verdict(11, 10))
+        assertEquals(UpdateVerdict.UPDATE_AVAILABLE, UpdateRules.verdict(9, 10))
+        assertEquals(UpdateVerdict.UP_TO_DATE, UpdateRules.verdict(10, 10))
+        assertEquals(UpdateVerdict.INSTALLED_IS_NEWER, UpdateRules.verdict(11, 10))
         // "0.10.0" > "0.9.0" by number even though it sorts lower as text; names are never compared.
-        assertEquals(Verdict.UPDATE_AVAILABLE, UpdateRules.verdict(90, 100))
+        assertEquals(UpdateVerdict.UPDATE_AVAILABLE, UpdateRules.verdict(90, 100))
     }
 
     // ---- release metadata ----

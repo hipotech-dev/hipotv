@@ -72,7 +72,7 @@ internal sealed interface Resolution {
     data class Rejected(val error: UpdateError, val detail: String) : Resolution
 }
 
-internal enum class Verdict { UP_TO_DATE, UPDATE_AVAILABLE, INSTALLED_IS_NEWER }
+internal enum class UpdateVerdict { UP_TO_DATE, UPDATE_AVAILABLE, INSTALLED_IS_NEWER }
 
 /** What the installed app and a downloaded archive each say about themselves. */
 internal data class PackageFacts(val packageName: String?, val versionCode: Long, val signerSha256: Set<String>)
@@ -82,10 +82,10 @@ internal object UpdateRules {
     private val APK_NAME = Regex("^[A-Za-z0-9._-]{1,120}\\.apk$")
 
     /** versionCode is the only thing that decides whether an update is newer. Names are for people. */
-    fun verdict(installedCode: Long, latestCode: Long): Verdict = when {
-        latestCode > installedCode -> Verdict.UPDATE_AVAILABLE
-        latestCode == installedCode -> Verdict.UP_TO_DATE
-        else -> Verdict.INSTALLED_IS_NEWER
+    fun verdict(installedCode: Long, latestCode: Long): UpdateVerdict = when {
+        latestCode > installedCode -> UpdateVerdict.UPDATE_AVAILABLE
+        latestCode == installedCode -> UpdateVerdict.UP_TO_DATE
+        else -> UpdateVerdict.INSTALLED_IS_NEWER
     }
 
     fun isSha256(text: String?) = text != null && SHA256.matches(text)
@@ -194,7 +194,7 @@ internal object UpdateRules {
         snoozeUntilMs: Long,
         playing: Boolean,
     ): Boolean {
-        if (verdict(installedCode, updateCode) != Verdict.UPDATE_AVAILABLE) return false
+        if (verdict(installedCode, updateCode) != UpdateVerdict.UPDATE_AVAILABLE) return false
         if (playing) return false
         val longestSnooze = remindDays.max() * DAY_MS
         val snoozed = snoozedCode == updateCode && snoozeUntilMs > nowMs && snoozeUntilMs - nowMs <= longestSnooze

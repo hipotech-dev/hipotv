@@ -124,7 +124,7 @@ internal class UpdateManager(
         val now = System.currentTimeMillis()
         prefs.edit().putLong("last_success", now).apply()
         _lastCheckMs.value = now
-        if (UpdateRules.verdict(installedCode, update.versionCode) != Verdict.UPDATE_AVAILABLE) {
+        if (UpdateRules.verdict(installedCode, update.versionCode) != UpdateVerdict.UPDATE_AVAILABLE) {
             // Equal: nothing to do. Older: never offer a downgrade.
             finishUpToDate()
             return
