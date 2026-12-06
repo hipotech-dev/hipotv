@@ -11,6 +11,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalConfiguration
 import java.io.File
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,14 +48,18 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 
-val Accent = Color(0xFFFFB020)
-val Backdrop = Color(0xFF090D16)
-val Secondary = Color(0xFF101827)
-val NavBackground = Color(0xFF111A2A)
-val Panel = Color(0xFF182338)
-val Focused = Color(0xFF24324D)
-val Muted = Color(0xFFA7B1C2)
-val Faint = Color(0xFF718096)
+/** The HipoTV accent. Gold by default; Settings can change it, so this is read, not stored. */
+val Accent: Color get() = HipoSettings.accentColor
+val Backdrop = Color(0xFF070B14)
+val Secondary = Color(0xFF0D1524)
+val NavBackground = Color(0xFF0A111E)
+val Panel = Color(0xFF121D32)
+val Focused = Color(0xFF1E2E4C)
+val Muted = Color(0xFFA9B4C8)
+val Faint = Color(0xFF74839B)
+
+/** One corner radius for cards, buttons and panels keeps the whole app feeling like one product. */
+val CardShape = RoundedCornerShape(14.dp)
 
 @Composable
 fun HipoTheme(content: @Composable () -> Unit) {
@@ -70,19 +79,21 @@ fun HipoTheme(content: @Composable () -> Unit) {
     )
 }
 
-/** Makes the remote's focus position obvious on a TV: gold outline and a slight lift. */
+/** Makes the remote's focus position obvious on a TV: gold outline, a slight lift and a soft glow. */
 @Composable
 fun Modifier.tvClickable(scale: Float = 1f, fill: Color = Panel, onClick: () -> Unit): Modifier {
     var focused by remember { mutableStateOf(false) }
-    val size by animateFloatAsState(if (focused) scale else 1f, label = "focus")
-    val shape = RoundedCornerShape(12.dp)
+    val ms = HipoSettings.animMs(160)
+    val size by animateFloatAsState(if (focused) scale else 1f, tween(ms, easing = FastOutSlowInEasing), label = "focus")
+    val glow by animateDpAsState(if (focused && scale > 1f) 16.dp else 0.dp, tween(ms), label = "glow")
     return onFocusChanged { focused = it.isFocused }
         .graphicsLayer {
             scaleX = size
             scaleY = size
         }
-        .border(BorderStroke(2.dp, if (focused) Accent else Color.Transparent), shape)
-        .clip(shape)
+        .shadow(glow, CardShape, ambientColor = Accent, spotColor = Accent)
+        .border(BorderStroke(2.dp, if (focused) Accent else Color.Transparent), CardShape)
+        .clip(CardShape)
         .background(if (focused) Focused else fill)
         .clickable(onClick = onClick)
 }
@@ -100,6 +111,22 @@ fun Chip(text: String, modifier: Modifier = Modifier, active: Boolean = false, o
 /** Phones held upright. TVs and landscape screens get the wide layout. */
 @Composable
 fun isCompact(): Boolean = LocalConfiguration.current.screenWidthDp < 600
+
+/** Width of a card in a horizontal row. Compact cards fit more on screen; spacious ones read from further away. */
+@Composable
+fun rowCardWidth(): Dp = when {
+    isCompact() -> 172.dp
+    HipoSettings.compactCards.value -> 196.dp
+    else -> 244.dp
+}
+
+/** Smallest card width in a grid, which decides how many columns fit. */
+@Composable
+fun gridCardMin(): Dp = when {
+    isCompact() -> 150.dp
+    HipoSettings.compactCards.value -> 176.dp
+    else -> 216.dp
+}
 
 /** A light band that sweeps across a placeholder while something loads. */
 @Composable
@@ -148,18 +175,37 @@ fun Thumbnail(video: Video, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * A sharper frame for big artwork such as the hero banner. It draws nothing until the picture is
+ * ready, so it can sit over [Thumbnail], which appears at once, and fade in on top of it.
+ */
+@Composable
+fun LargeThumbnail(video: Video, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var picture by remember(video.id, video.size) { mutableStateOf<File?>(null) }
+    LaunchedEffect(video.id, video.size) { picture = ThumbnailStore.get(context, video, large = true) }
+    picture?.let {
+        AsyncImage(
+            model = ImageRequest.Builder(context).data(it).crossfade(HipoSettings.animMs(500)).build(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    }
+}
+
 /** Card-shaped placeholders shown while the library is being read. */
 @Composable
 fun SkeletonGrid() {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (isCompact()) 150.dp else 196.dp),
+        columns = GridCells.Adaptive(gridCardMin()),
         contentPadding = PaddingValues(8.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         items(8) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).shimmer())
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape).shimmer())
                 Box(Modifier.fillMaxWidth(0.8f).height(14.dp).clip(RoundedCornerShape(4.dp)).shimmer())
                 Box(Modifier.fillMaxWidth(0.5f).height(12.dp).clip(RoundedCornerShape(4.dp)).shimmer())
             }
@@ -188,11 +234,78 @@ private fun Progress(video: Video, modifier: Modifier) {
     }
 }
 
+/**
+ * A video in a row or grid. On focus it lifts, glows and shows more detail; after a short pause a
+ * muted preview starts in place of the still, if [preview] is given and the device can play it.
+ * [onFocusVideo] lets a screen react to what the remote is resting on, for example the hero banner.
+ */
 @Composable
-fun VideoCard(video: Video, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.tvClickable(scale = 1.05f, onClick = onClick)) {
+fun VideoCard(
+    video: Video,
+    modifier: Modifier = Modifier,
+    preview: HoverPreview? = null,
+    onFocusVideo: ((Video) -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val ms = HipoSettings.animMs(180)
+    val lift by animateFloatAsState(if (focused) 1.08f else 1f, tween(ms, easing = FastOutSlowInEasing), label = "lift")
+    val glow by animateDpAsState(if (focused) 20.dp else 0.dp, tween(ms), label = "glow")
+    // A card that scrolls away while focused must not leave its preview running.
+    DisposableEffect(video.id, preview) { onDispose { preview?.onBlur(video.id) } }
+    val previewing = preview != null && preview.activeId == video.id
+    val previewShown = previewing && preview != null && preview.ready
+    // When no real preview can play, a slow zoom on the still stands in for it.
+    val zoomOn = focused && !previewShown && HipoSettings.previewAutoplay.value && !HipoSettings.reducedMotion.value
+    val zoom by animateFloatAsState(
+        if (zoomOn) 1.1f else 1f,
+        tween(if (zoomOn) 7000 else 300, easing = LinearEasing),
+        label = "zoom",
+    )
+    Column(
+        modifier
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) {
+                    preview?.onFocus(video)
+                    onFocusVideo?.invoke(video)
+                } else {
+                    preview?.onBlur(video.id)
+                }
+            }
+            .graphicsLayer {
+                scaleX = lift
+                scaleY = lift
+            }
+            .shadow(glow, CardShape, ambientColor = Accent, spotColor = Accent)
+            .border(BorderStroke(2.5.dp, if (focused) Accent else Color.Transparent), CardShape)
+            .clip(CardShape)
+            .background(if (focused) Focused else Panel)
+            .clickable(onClick = onClick),
+    ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-            Thumbnail(video, Modifier.fillMaxSize())
+            Thumbnail(
+                video,
+                Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                },
+            )
+            if (previewing && preview != null) PreviewSurface(preview, Modifier.fillMaxSize())
+            // Keeps the title legible over any picture.
+            Box(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().height(44.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB3000000)))),
+            )
+            if (focused && !previewShown) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.align(Alignment.Center).size(44.dp)
+                        .background(Color(0x99000000), CircleShape).padding(8.dp),
+                )
+            }
             if (video.favorite) {
                 Icon(
                     Icons.Filled.Favorite,
@@ -206,7 +319,7 @@ fun VideoCard(video: Video, modifier: Modifier = Modifier, onClick: () -> Unit) 
                     Rules.formatDuration(video.duration),
                     color = Color.White,
                     fontSize = 12.sp,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 8.dp, vertical = 8.dp)
                         .background(Color(0xCC000000), RoundedCornerShape(4.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
@@ -224,7 +337,7 @@ fun VideoCard(video: Video, modifier: Modifier = Modifier, onClick: () -> Unit) 
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(detail(video), fontSize = 12.sp, color = Faint, maxLines = 1)
+            Text(detail(video), fontSize = 12.sp, color = if (focused) Muted else Faint, maxLines = 1)
         }
     }
 }

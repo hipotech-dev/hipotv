@@ -1,7 +1,14 @@
 package com.hipotv.player
 
+import kotlin.random.Random
+
 /** Automatic playlists, derived from the library. Pure functions so they can be unit tested. */
 data class AutoPlaylist(val title: String, val videos: List<Video>)
+
+/** Why the home banner features a video. */
+enum class HeroReason { RESUME, LAST_PLAYED, NEW, RECOMMENDED }
+
+data class HeroPick(val video: Video, val reason: HeroReason)
 
 object Library {
     private const val LONG_MS = 20 * 60_000L
@@ -21,11 +28,47 @@ object Library {
     fun external(v: List<Video>) = v.filter { it.volume != Rules.INTERNAL }
     fun favorites(v: List<Video>) = v.filter { it.favorite }
 
+    /** Matches the file name, folder, extension and what the scan learned about the file. */
     fun search(v: List<Video>, query: String): List<Video> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        return v.filter { it.name.contains(q, true) || it.folder.contains(q, true) }
+        return v.filter {
+            it.name.contains(q, true) || it.folder.contains(q, true) ||
+                it.container.contains(q, true) || it.videoCodec.contains(q, true) ||
+                Rules.resolutionLabel(it.width, it.height).equals(q, true)
+        }
     }
+
+    /** Titles to offer while typing: names that start with the text first, then names that contain it. */
+    fun suggestions(v: List<Video>, query: String, limit: Int = 6): List<String> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        val titles = v.map { it.name.substringBeforeLast('.') }.distinct()
+        val starts = titles.filter { it.startsWith(q, true) }.sortedBy { it.lowercase() }
+        val contains = titles.filter { !it.startsWith(q, true) && it.contains(q, true) }.sortedBy { it.lowercase() }
+        return (starts + contains).filter { !it.equals(q, true) }.take(limit)
+    }
+
+    /**
+     * What the home banner features: the video played last if it was left unfinished; otherwise the
+     * most recent unfinished one; otherwise the newest video never played; otherwise a random pick.
+     * A video that was watched to the end is never put forward as something to continue.
+     */
+    fun heroPick(v: List<Video>, random: Random): HeroPick? {
+        if (v.isEmpty()) return null
+        val last = history(v).firstOrNull()
+        if (last != null && !last.watched) {
+            return HeroPick(last, if (last.position > 0) HeroReason.RESUME else HeroReason.LAST_PLAYED)
+        }
+        continueWatching(v).firstOrNull { !it.watched }?.let { return HeroPick(it, HeroReason.RESUME) }
+        recentlyAdded(v).firstOrNull { !it.watched && it.lastPlayed == 0L }?.let { return HeroPick(it, HeroReason.NEW) }
+        val pool = v.filter { !it.watched }.ifEmpty { v }
+        return HeroPick(pool[random.nextInt(pool.size)], HeroReason.RECOMMENDED)
+    }
+
+    /** "Featured For You": videos not started yet, in an order that is shuffled once per session. */
+    fun featured(v: List<Video>, random: Random, limit: Int = 15): List<Video> =
+        v.filter { !it.watched && it.position == 0L }.shuffled(random).take(limit)
 
     /** Only playlists that contain something are returned. */
     fun playlists(v: List<Video>): List<AutoPlaylist> {

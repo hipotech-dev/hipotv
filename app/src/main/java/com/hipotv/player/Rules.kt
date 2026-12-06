@@ -71,6 +71,37 @@ object Rules {
         }
     }
 
+    /**
+     * Where a hover-preview clip begins: the viewer's place if they have one, otherwise the middle,
+     * as for thumbnails. Kept far enough from the end for a full clip, and inside the video.
+     */
+    fun previewClipStart(positionMs: Long, durationMs: Long, clipMs: Long): Long {
+        val wanted = if (positionMs > 5_000) positionMs else thumbnailMs(durationMs)
+        return if (durationMs > 0) wanted.coerceAtMost((durationMs - clipMs).coerceAtLeast(0)) else wanted
+    }
+
+    const val HISTORY_MAX = 8
+
+    /** [query] moves to the front; blanks and very short entries are ignored and repeats are merged. */
+    fun historyAdded(history: List<String>, query: String, max: Int = HISTORY_MAX): List<String> {
+        val q = query.trim()
+        if (q.length < 2) return history
+        return (listOf(q) + history.filterNot { it.equals(q, ignoreCase = true) }).take(max)
+    }
+
+    /** The next option in a list of [count], wrapping to the first. */
+    fun nextIndex(current: Int, count: Int): Int = if (count <= 0) 0 else (current + 1).mod(count)
+
+    /** Short quality label such as "1080p" or "4K". Empty when the size is unknown. */
+    fun resolutionLabel(width: Int, height: Int): String = when {
+        height <= 0 -> ""
+        width >= 3800 || height >= 2160 -> "4K"
+        height >= 1440 -> "1440p"
+        height >= 1080 || width >= 1900 -> "1080p"
+        height >= 720 || width >= 1260 -> "720p"
+        else -> "${height}p"
+    }
+
     fun formatDuration(ms: Long): String {
         if (ms <= 0) return "--:--"
         val s = ms / 1000

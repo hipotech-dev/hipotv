@@ -1,0 +1,246 @@
+package com.hipotv.player
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+
+private fun onOff(on: Boolean) = if (on) "On" else "Off"
+
+/** Every setting here is saved at once and read by the screen it affects; nothing is decorative. */
+@Composable
+internal fun SettingsScreen(
+    model: MainViewModel,
+    scanning: Boolean,
+    onAddFolder: () -> Unit,
+    onGrant: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val message by model.message.collectAsStateWithLifecycle()
+    var background by remember { mutableStateOf(PlaybackSettings.continueInBackground(context)) }
+    val s = HipoSettings
+
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item { Group("APPEARANCE") }
+        item {
+            SettingRow("Accent color", "The highlight used for focus and progress", s.accentTitle, accent = true) {
+                s.cycle(s.accent, AccentChoice.entries.size)
+            }
+        }
+        item {
+            SettingRow("Card size", "Compact fits more on screen; spacious reads from further away", if (s.compactCards.value) "Compact" else "Spacious") {
+                s.toggle(s.compactCards)
+            }
+        }
+        item {
+            SettingRow("Hero banner", "The large featured video at the top of Home", onOff(s.heroBanner.value), on = s.heroBanner.value) {
+                s.toggle(s.heroBanner)
+            }
+        }
+        item {
+            SettingRow("Sidebar auto-hide", "Fold the sidebar to icons when you leave it", onOff(s.sidebarAutoHide.value), on = s.sidebarAutoHide.value) {
+                s.toggle(s.sidebarAutoHide)
+            }
+        }
+        item {
+            SettingRow("Sidebar hide delay", "How long it waits before folding", "${s.delaySteps[s.sidebarDelay.value.coerceIn(0, s.delaySteps.lastIndex)]} s") {
+                s.cycle(s.sidebarDelay, s.delaySteps.size)
+            }
+        }
+        item {
+            SettingRow("Sidebar animation", "Slide smoothly instead of jumping", onOff(s.sidebarAnimation.value), on = s.sidebarAnimation.value) {
+                s.toggle(s.sidebarAnimation)
+            }
+        }
+        item {
+            SettingRow("Pin sidebar open", "Keep labels showing and move the page aside", onOff(s.sidebarPinned.value), on = s.sidebarPinned.value) {
+                s.toggle(s.sidebarPinned)
+            }
+        }
+
+        item { Group("PLAYBACK") }
+        item {
+            SettingRow(
+                "When I press Play",
+                "For a video you left part-way through",
+                s.startModeTitles[s.defaultStart.value.coerceIn(0, s.startModeTitles.lastIndex)],
+            ) { s.cycle(s.defaultStart, s.startModes.size) }
+        }
+        item {
+            SettingRow("Preview autoplay", "Play a short clip when you rest on a video", onOff(s.previewAutoplay.value), on = s.previewAutoplay.value) {
+                s.toggle(s.previewAutoplay)
+            }
+        }
+        item {
+            SettingRow("Preview sound", "Off by default; previews never interrupt what is playing", onOff(s.previewSound.value), on = s.previewSound.value) {
+                s.toggle(s.previewSound)
+            }
+        }
+        item {
+            SettingRow("Keep playing after leaving the player", "Continue in the mini-player or background", onOff(background), on = background) {
+                background = !background
+                PlaybackSettings.setContinueInBackground(context, background)
+            }
+        }
+
+        item { Group("SOUNDS") }
+        item {
+            SettingRow("Startup sound", "The HipoTV signature when the app opens", onOff(s.startupSound.value), on = s.startupSound.value) {
+                s.toggle(s.startupSound)
+            }
+        }
+        item {
+            SettingRow("Sound volume", "Select to change and hear a sample", "${s.volumeSteps[s.volumeStep.value.coerceIn(0, s.volumeSteps.lastIndex)]}%") {
+                s.cycle(s.volumeStep, s.volumeSteps.size)
+                scope.launch {
+                    StartupSound.stop()
+                    StartupSound.play(context, s.volume)
+                }
+            }
+        }
+
+        item { Group("ANIMATIONS") }
+        item {
+            SettingRow("Startup animation", "The animated logo when the app opens", onOff(s.startupAnimation.value), on = s.startupAnimation.value) {
+                s.toggle(s.startupAnimation)
+            }
+        }
+        item {
+            SettingRow("Interface transitions", "Fade between pages", onOff(s.interfaceTransitions.value), on = s.interfaceTransitions.value) {
+                s.toggle(s.interfaceTransitions)
+            }
+        }
+        item {
+            SettingRow("Reduced motion", "Turns off zoom, glow and slide effects", onOff(s.reducedMotion.value), on = s.reducedMotion.value) {
+                s.toggle(s.reducedMotion)
+            }
+        }
+
+        item { Group("LIBRARY") }
+        item {
+            SettingRow("Scan when the app opens", "Look for new videos at every launch", onOff(s.autoScan.value), on = s.autoScan.value) {
+                s.toggle(s.autoScan)
+            }
+        }
+        item {
+            SettingRow(
+                if (scanning) "Cancel scan" else "Scan now",
+                message.ifEmpty { "Look for videos on internal and connected storage" },
+                "",
+            ) { if (scanning) model.cancelScan() else model.scan() }
+        }
+        item { SettingRow("Add folder", "Authorize a location the scan cannot reach on its own", "") { onAddFolder() } }
+        if (!model.scanner.hasPermission()) {
+            item { SettingRow("Grant storage access", "Needed to find videos on this device", "") { onGrant() } }
+        }
+    }
+}
+
+@Composable
+private fun Group(title: String) {
+    Text(
+        title,
+        color = Accent,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 2.sp,
+        modifier = Modifier.padding(top = 14.dp, bottom = 2.dp, start = 4.dp),
+    )
+}
+
+@Composable
+private fun SettingRow(
+    title: String,
+    summary: String,
+    value: String,
+    on: Boolean = false,
+    accent: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().tvClickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(summary, color = Faint, fontSize = 13.sp, maxLines = 1)
+        }
+        if (value.isNotEmpty()) {
+            Spacer(Modifier.width(16.dp))
+            Text(
+                value,
+                color = if (on || accent) Accent else Muted,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+/** What HipoTV is, and what the library holds. Kept short on purpose. */
+@Composable
+internal fun AboutScreen(all: List<Video>) {
+    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Image(
+            painterResource(R.drawable.logo),
+            contentDescription = "HipoTV",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier.width(300.dp),
+        )
+        Text("Your TV. Your Videos. Your Entertainment.", color = Muted, fontSize = 18.sp)
+        Text("Version ${BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+        Column(
+            Modifier.fillMaxWidth().tvStatic(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("In your library", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+            Text(
+                "${all.size} videos  •  ${Library.internal(all).size} on internal storage  •  ${Library.external(all).size} on external storage",
+                color = Color.White,
+                fontSize = 16.sp,
+            )
+            Text(
+                "${Library.favorites(all).size} favorites  •  ${Library.history(all).size} played",
+                color = Muted,
+                fontSize = 14.sp,
+            )
+        }
+    }
+}
+
+/** A quiet panel for information that is not clickable. */
+private fun Modifier.tvStatic(): Modifier =
+    this.background(Secondary, RoundedCornerShape(14.dp)).padding(18.dp)

@@ -2,7 +2,7 @@
 
 Your TV. Your Videos. Your Entertainment.
 
-Version 0.6.0. A work in progress that has not yet been verified on TV hardware.
+Version 0.7.0. A work in progress that has not yet been verified on TV hardware.
 
 ## Implemented
 - MediaStore and authorized-folder scanning, rescan on storage connect/remove
@@ -15,7 +15,18 @@ Version 0.6.0. A work in progress that has not yet been verified on TV hardware.
 - File manager: browse internal and USB storage, new folder, rename, copy, move, delete,
   multi-select, sort, search, details, free space
 
-## Changes in 0.6.0
+## Changes in 0.7.0 (cinematic redesign)
+- Home: a large hero banner (last unfinished video, else newest unplayed, else a random pick) with Resume, Play from Beginning and Favorite. It follows the card the remote rests on
+- Rows: Continue Watching, Featured For You, Recently Played, Recently Added, Favorites, storage rows, playlists. Empty rows are hidden
+- Cards lift, glow and show detail on focus. After 0.7 s a muted 12 s preview plays in the card (one player at a time, released on blur; skipped while something is queued in the player). If a video cannot preview, the still zooms slowly instead
+- Sidebar: icon rail that opens on focus and folds after a delay. Grouped sections, animated selection bar, pin. Menu button focuses it from anywhere
+- Startup: animated logo with an original synthesized sound (no audio file). Plays once per launch; any button skips it
+- Search: on-screen D-pad keyboard, live results, title suggestions, recent searches; matches name, folder, format and quality (for example 1080p)
+- Details popup: large artwork, progress, Resume and From start, more videos from the same folder
+- Settings: accent color, card size, hero banner, sidebar (auto-hide, delay, animation, pin), Play behavior, preview autoplay and sound, startup sound and volume, startup animation, page transitions, reduced motion, scan at launch, scan now, add folder. About screen
+- Not done: Movies / Music Videos / Series (the library cannot tell them apart), Most Watched (no play counts stored), background blur on the hero, interface sound effects, audio and subtitle preferences outside the player
+
+
 - Phone portrait layout: bottom navigation, wrapped popup buttons, narrower player controls
 - Touch in the player: tap the picture to show or hide controls, tap the timeline to jump
 - Short page transitions and loading placeholders
@@ -43,7 +54,7 @@ Version 0.6.0. A work in progress that has not yet been verified on TV hardware.
 - Folders added before 0.3.0 are read-only: add them again to rename or delete in them
 
 ## Not implemented yet
-- Most Played, a separate storage dashboard, settings screen, about, folder exclusion, external subtitle files, Original aspect mode
+- Most Played, a separate storage dashboard, folder exclusion, external subtitle files, Original aspect mode
 
 ## Signing
 Without a key, every CI build is signed differently and cannot update an installed app.

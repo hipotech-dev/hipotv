@@ -100,7 +100,11 @@ class MainActivity : ComponentActivity() {
         }
         ContextCompat.registerReceiver(this, storageReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         if (savedInstanceState == null) {
-            if (model.scanner.hasPermission()) model.scan() else askPermission.launch(model.scanner.permission)
+            if (model.scanner.hasPermission()) {
+                if (HipoSettings.autoScan.value) model.scan()
+            } else {
+                askPermission.launch(model.scanner.permission)
+            }
         }
     }
 
