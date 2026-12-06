@@ -70,7 +70,9 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 manager.refresh()
-                delay(500)
+                // A paused or finished session reports every change as an event; only a moving one needs the clock.
+                val moving = manager.state.value.let { it.playing || it.buffering }
+                delay(if (moving) 500 else 2000)
             }
         }
     }
@@ -102,9 +104,11 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
                 )
                 Text(
                     when {
-                        state.error != null -> "Cannot play this video"
+                        state.error != null -> "Cannot play this video. Press play to retry"
                         state.audioOnlyFallback -> "Sound only: this device cannot show the picture"
-                        state.buffering -> "Loading..."
+                        state.loadingStalled -> "Not loading. Press play to retry"
+                        state.connection != Connection.CONNECTED -> "Reconnecting..."
+                        state.loading -> "Loading..."
                         state.playing -> "Playing"
                         state.ended -> "Finished"
                         else -> "Paused"
@@ -122,8 +126,8 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
             IconControl(Icons.Filled.SkipPrevious, "Previous video", enabled = true) { manager.previous() }
         }
         IconControl(
-            if (state.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            if (state.playing) "Pause" else "Play",
+            if (state.playing && !state.loadingStalled) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            if (state.playing && !state.loadingStalled) "Pause" else "Play",
             active = true,
         ) { manager.togglePlayPause() }
         IconControl(Icons.Filled.SkipNext, "Next video", enabled = state.hasNext) { manager.next() }

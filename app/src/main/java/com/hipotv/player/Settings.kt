@@ -67,6 +67,11 @@ object HipoSettings {
     val defaultStart = IntPref("default_start", 0)
     val previewAutoplay = BoolPref("preview_autoplay", true)
     val previewSound = BoolPref("preview_sound", false)
+    /** How long focus must rest on a card before its preview starts. */
+    val previewDelay = IntPref("preview_delay", 1)
+
+    /** Ask before the Exit action in Settings closes the app and stops playback. */
+    val confirmExit = BoolPref("confirm_exit", true)
 
     // Sounds
     val startupSound = BoolPref("startup_sound", true)
@@ -83,6 +88,9 @@ object HipoSettings {
     /** Volume levels for the startup sound, in percent. */
     val volumeSteps = listOf(20, 40, 60, 80, 100)
 
+    /** Choices for the preview focus delay, in milliseconds. */
+    val previewDelaySteps = listOf(250L, 500L, 800L, 1200L)
+
     /** Seconds the sidebar waits before folding away once focus leaves it. */
     val delaySteps = listOf(1, 2, 3, 5)
 
@@ -95,9 +103,9 @@ object HipoSettings {
         prefs = p
         listOf(
             compactCards, heroBanner, sidebarAutoHide, sidebarPinned, sidebarAnimation, previewAutoplay,
-            previewSound, startupSound, startupAnimation, interfaceTransitions, reducedMotion, autoScan,
+            previewSound, confirmExit, startupSound, startupAnimation, interfaceTransitions, reducedMotion, autoScan,
         ).forEach { it.load(p) }
-        listOf(accent, sidebarDelay, defaultStart, volumeStep).forEach { it.load(p) }
+        listOf(accent, sidebarDelay, defaultStart, volumeStep, previewDelay).forEach { it.load(p) }
     }
 
     fun toggle(pref: BoolPref) = pref.write(prefs, !pref.value)
@@ -112,6 +120,8 @@ object HipoSettings {
         get() = AccentChoice.entries[accent.value.coerceIn(0, AccentChoice.entries.lastIndex)].title
 
     val volume: Float get() = volumeSteps[volumeStep.value.coerceIn(0, volumeSteps.lastIndex)] / 100f
+
+    val previewDelayMs: Long get() = previewDelaySteps[previewDelay.value.coerceIn(0, previewDelaySteps.lastIndex)]
 
     val collapseDelayMs: Long get() = delaySteps[sidebarDelay.value.coerceIn(0, delaySteps.lastIndex)] * 1000L
 

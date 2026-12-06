@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -303,7 +304,11 @@ fun VideoCard(
             .border(BorderStroke(2.5.dp, if (focused) Accent else Color.Transparent), CardShape)
             .clip(CardShape)
             .background(if (focused) Focused else Panel)
-            .clickable(onClick = onClick),
+            .clickable {
+                // The preview, its timers and its audio end before the player or popup opens.
+                preview?.onOpen(video.id)
+                onClick()
+            },
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             Thumbnail(
@@ -328,14 +333,9 @@ fun VideoCard(
                         .background(Color(0x99000000), CircleShape).padding(8.dp),
                 )
             }
-            if (video.favorite) {
-                Icon(
-                    Icons.Filled.Favorite,
-                    contentDescription = "Favorite",
-                    tint = Accent,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(18.dp),
-                )
-            }
+            // Always drawn, last of the overlays, so no gradient or picture can cover it: outline when it
+            // is not a favorite, filled when it is. It sits inside the card, so the card's clip never cuts it.
+            FavoriteBadge(video.favorite, focused, Modifier.align(Alignment.TopEnd).padding(8.dp))
             if (video.duration > 0) {
                 Text(
                     Rules.formatDuration(video.duration),
@@ -374,6 +374,33 @@ fun VideoCard(
     }
 }
 
+/**
+ * The favorite heart on a video. It is a state display that is always visible: an outline on a dark disc
+ * when the video is not a favorite, a filled heart on the accent color when it is. A focused card gets a
+ * brighter ring. Toggling is done on the card itself (hold OK) or in the details popup.
+ */
+@Composable
+internal fun FavoriteBadge(favorite: Boolean, cardFocused: Boolean, modifier: Modifier = Modifier, size: Dp = 32.dp) {
+    val ring = when {
+        favorite -> Color.White
+        cardFocused -> Accent
+        else -> Color(0x99FFFFFF)
+    }
+    Box(
+        modifier.size(size)
+            .background(if (favorite) Accent else Color(if (cardFocused) 0xF2000000 else 0xB3000000), CircleShape)
+            .border(BorderStroke(if (cardFocused) 2.dp else 1.dp, ring), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+            contentDescription = if (favorite) "In favorites" else "Not a favorite",
+            tint = if (favorite) Backdrop else Color.White,
+            modifier = Modifier.size(size * 0.62f),
+        )
+    }
+}
+
 /** The list-view form of a video. */
 @Composable
 fun VideoRow(video: Video, modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -385,6 +412,7 @@ fun VideoRow(video: Video, modifier: Modifier = Modifier, onClick: () -> Unit) {
         Box(Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(8.dp))) {
             Thumbnail(video, Modifier.fillMaxSize())
             Progress(video, Modifier.align(Alignment.BottomStart).fillMaxWidth())
+            FavoriteBadge(video.favorite, false, Modifier.align(Alignment.TopEnd).padding(4.dp), size = 24.dp)
         }
         Column(Modifier.weight(1f)) {
             Text(video.name, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
