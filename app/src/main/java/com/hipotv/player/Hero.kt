@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
@@ -210,12 +209,7 @@ internal fun HeroContent(
                     }
                 }
             }
-            // The three buttons are wider than the 58% text column. Without unbounded width the last one was
-            // squeezed to a thin empty pill. The row now takes its natural width and may extend past the column.
-            Row(
-                Modifier.padding(top = 6.dp).wrapContentWidth(Alignment.Start, unbounded = true),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HeroButton(
                     if (resumable) "Resume Watching" else "Play",
                     Icons.Filled.PlayArrow,
@@ -237,8 +231,6 @@ internal fun HeroContent(
                     },
                     if (video.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     active = video.favorite,
-                    // Next to two wide buttons there is no room for a label; the heart alone always fits.
-                    iconOnly = resumable && !compact,
                     modifier = Modifier.remembered(memory, HERO_FAVORITE),
                     onClick = onFavorite,
                 )
@@ -255,7 +247,6 @@ private fun HeroButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     active: Boolean = false,
-    iconOnly: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -286,11 +277,11 @@ private fun HeroButton(
             .clip(shape)
             .background(fill)
             .clickable(onClick = onClick)
-            .padding(horizontal = if (iconOnly) 14.dp else 20.dp, vertical = 11.dp),
+            .padding(horizontal = 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, contentDescription = if (iconOnly) label else null, tint = tint, modifier = Modifier.size(22.dp))
-        if (!iconOnly) Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

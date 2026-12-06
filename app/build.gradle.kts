@@ -12,8 +12,8 @@ android {
         applicationId = "com.hipotv.player"
         minSdk = 23
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7.2"
+        versionCode = 10
+        versionName = "0.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // A stable key from GitHub secrets lets a new build update the installed app.
@@ -33,6 +33,9 @@ android {
             getByName("release") { signingConfig = signingConfigs.getByName("ci") }
         }
     }
+    // The GitHub repository releases are read from. CI passes its own repository, so a fork updates from itself.
+    val updateRepo = System.getenv("HIPO_UPDATE_REPO")?.takeIf { it.isNotBlank() } ?: "hipotech-dev/hipotv"
+    defaultConfig { buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"") }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

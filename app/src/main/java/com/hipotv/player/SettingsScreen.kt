@@ -58,6 +58,11 @@ internal fun SettingsScreen(
     var showLog by remember { mutableStateOf(false) }
     if (showLog) PlaybackLogDialog { showLog = false }
     val s = HipoSettings
+    val updates = remember { (context.applicationContext as HipoApp).updates }
+    val updateState by updates.state.collectAsStateWithLifecycle()
+    val lastCheck by updates.lastCheckMs.collectAsStateWithLifecycle()
+    // Opening Settings refreshes the update status, at most every few minutes and never in the way of anything.
+    LaunchedEffect(Unit) { updates.check(CheckTrigger.SETTINGS) }
     if (confirming) {
         ExitDialog(onConfirm = { confirming = false; onExit() }, onCancel = { confirming = false })
     }
@@ -182,6 +187,46 @@ internal fun SettingsScreen(
         item { SettingRow("Add folder", "Authorize a location the scan cannot reach on its own", "") { onAddFolder() } }
         if (!model.scanner.hasPermission()) {
             item { SettingRow("Grant storage access", "Needed to find videos on this device", "") { onGrant() } }
+        }
+
+        if (updates.enabled) {
+            item { Group("UPDATES") }
+            item { SettingRow("Installed version", "HipoTV on this device", "${updates.installedName} (${updates.installedCode})") {} }
+            item {
+                val latest = updateState.update?.versionName
+                    ?: if (updateState is UpdateState.UpToDate) updates.installedName else "Not checked"
+                SettingRow("Latest version", "The newest stable release on GitHub", latest, on = updateState.update != null) {}
+            }
+            item {
+                val line = UpdateStatus.describe(updateState)
+                SettingRow(line.title, line.summary, line.value, on = line.tone == Tone.ATTENTION || line.tone == Tone.GOOD) {
+                    when (updateState) {
+                        is UpdateState.Idle, is UpdateState.UpToDate, is UpdateState.CheckFailed -> updates.check(CheckTrigger.MANUAL)
+                        is UpdateState.Checking -> Unit
+                        else -> updates.openPrompt()
+                    }
+                }
+            }
+            val progress = UpdateStatus.describe(updateState).progress
+            if (progress != null) {
+                item { UpdateProgressBar(progress, Modifier.padding(horizontal = 18.dp)) }
+            }
+            item {
+                SettingRow("Check for updates", "Last checked: ${UpdateFormat.checked(System.currentTimeMillis(), lastCheck)}", "") {
+                    updates.check(CheckTrigger.MANUAL)
+                }
+            }
+            item {
+                SettingRow("Check when HipoTV opens", "Look for a new version a few seconds after launch", onOff(s.updateAutoCheck.value), on = s.updateAutoCheck.value) {
+                    s.toggle(s.updateAutoCheck)
+                }
+            }
+            item {
+                val days = UpdateRules.remindDays[s.updateRemind.value.coerceIn(0, UpdateRules.remindDays.lastIndex)]
+                SettingRow("Remind me again after", "How long Remind Me Later stays quiet", if (days == 1) "1 day" else "$days days") {
+                    s.cycle(s.updateRemind, UpdateRules.remindDays.size)
+                }
+            }
         }
 
         item { Group("DIAGNOSTICS") }

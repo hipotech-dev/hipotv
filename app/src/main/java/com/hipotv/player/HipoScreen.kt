@@ -613,6 +613,9 @@ fun HipoScreen(
             }
         }
 
+        // The update card opens only once the intro is over, and never on top of the full-screen player.
+        if (introDone) UpdatePromptHost(remember { (context.applicationContext as HipoApp).updates })
+
         if (!introDone) {
             StartupIntro { skipped ->
                 if (skipped) StartupSound.stop()

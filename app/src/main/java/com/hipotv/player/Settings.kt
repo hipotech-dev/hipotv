@@ -85,6 +85,12 @@ object HipoSettings {
     // Library
     val autoScan = BoolPref("auto_scan", true)
 
+    // Updates
+    /** Look for a new HipoTV release a few seconds after the app opens. Manual checks always work. */
+    val updateAutoCheck = BoolPref("update_auto_check", true)
+    /** Index into [UpdateRules.remindDays]: how long "Remind me later" stays quiet. */
+    val updateRemind = IntPref("update_remind", 1)
+
     /** Volume levels for the startup sound, in percent. */
     val volumeSteps = listOf(20, 40, 60, 80, 100)
 
@@ -104,8 +110,9 @@ object HipoSettings {
         listOf(
             compactCards, heroBanner, sidebarAutoHide, sidebarPinned, sidebarAnimation, previewAutoplay,
             previewSound, confirmExit, startupSound, startupAnimation, interfaceTransitions, reducedMotion, autoScan,
+            updateAutoCheck,
         ).forEach { it.load(p) }
-        listOf(accent, sidebarDelay, defaultStart, volumeStep, previewDelay).forEach { it.load(p) }
+        listOf(accent, sidebarDelay, defaultStart, volumeStep, previewDelay, updateRemind).forEach { it.load(p) }
     }
 
     fun toggle(pref: BoolPref) = pref.write(prefs, !pref.value)
