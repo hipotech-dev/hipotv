@@ -218,7 +218,8 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun forgetVideos(file: File) {
         val (root, path) = locate(file) ?: return
-        for (video in dao.all()) {
+        // Only this file or folder, not the whole library: a copy of 100 files used to read the library 100 times.
+        for (video in dao.underPath(Rules.videoId(root.volume, path), Rules.likeEscape(Rules.videoId(root.volume, path)) + "/%")) {
             val at = video.id.substringAfter('|')
             if (video.volume == root.volume && FileSystem.movedPath(at, path, path) != null) {
                 dao.removeVideo(video.id)
@@ -230,7 +231,8 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun relocateVideos(from: File, to: File) {
         val (fromRoot, fromPath) = locate(from) ?: return
         val (toRoot, toPath) = locate(to) ?: return
-        for (video in dao.all()) {
+        val fromId = Rules.videoId(fromRoot.volume, fromPath)
+        for (video in dao.underPath(fromId, Rules.likeEscape(fromId) + "/%")) {
             if (video.volume != fromRoot.volume) continue
             val path = FileSystem.movedPath(video.id.substringAfter('|'), fromPath, toPath) ?: continue
             dao.replaceVideo(

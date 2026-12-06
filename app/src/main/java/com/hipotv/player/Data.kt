@@ -5,6 +5,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -50,8 +51,16 @@ data class Video(
 data class Playlist(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String)
 
 /** A video can be in many playlists; the file itself is never duplicated. */
-@Entity(tableName = "playlist_videos", primaryKeys = ["playlistId", "videoId"])
+@Entity(
+    tableName = "playlist_videos",
+    primaryKeys = ["playlistId", "videoId"],
+    // The primary key starts with playlistId, so lookups by video alone (rename, delete, relink) scanned the table.
+    indices = [Index("videoId")],
+)
 data class PlaylistVideo(val playlistId: Long, val videoId: String, val position: Int)
+
+/** Rows per `IN (...)` query. Older SQLite builds allow only 999 variables in one statement. */
+internal const val SQL_CHUNK = 500
 
 @Dao
 interface VideoDao {
@@ -151,12 +160,52 @@ interface VideoDao {
     suspend fun getAll(ids: List<String>): List<Video>
 
     /**
+     * The video at [exactId] and everything below it, for file operations on one file or folder. LIKE ignores
+     * case for ASCII, so this can return a few extra rows; callers check the exact path themselves.
+     * [likePattern] must come from [Rules.likeEscape] plus a trailing `/%`.
+     */
+    @Query("SELECT * FROM videos WHERE id = :exactId OR id LIKE :likePattern ESCAPE '\\'")
+    suspend fun underPath(exactId: String, likePattern: String): List<Video>
+
+    /** Like [getAll] for any number of ids: a play queue can hold the whole library. Read in one transaction. */
+    @Transaction
+    suspend fun getMany(ids: List<String>): List<Video> = ids.chunked(SQL_CHUNK).flatMap { getAll(it) }
+
+    /**
+     * A file that was renamed or moved has a new id. This carries the user's data over from the old row to the
+     * new one, moves its playlist entries and removes the old row, all in one transaction. Nothing happens if
+     * either row is missing, so a stale call cannot lose data.
+     */
+    @Transaction
+    suspend fun relinkVideo(oldId: String, newId: String) {
+        if (oldId == newId) return
+        val old = get(oldId) ?: return
+        val new = get(newId) ?: return
+        val duration = if (new.duration > 0) new.duration else old.duration
+        upsert(
+            listOf(
+                new.copy(
+                    dateAdded = old.dateAdded,
+                    // Same rule as a rescan: a position at or past the end starts from the beginning.
+                    position = if (duration > 0 && old.position >= duration) 0 else old.position,
+                    lastPlayed = old.lastPlayed,
+                    watched = old.watched,
+                    favorite = old.favorite,
+                    duration = duration,
+                ),
+            ),
+        )
+        moveEntries(oldId, newId)
+        deleteVideoRow(oldId)
+    }
+
+    /**
      * Writes scan results. User data (history, favorites) is re-read inside the transaction so a
      * favorite toggled during a long scan is not overwritten. Records are never deleted.
      */
     @Transaction
     suspend fun applyScanned(found: List<Video>) {
-        val fresh = getAll(found.map { it.id }).associateBy { it.id }
+        val fresh = getMany(found.map { it.id }).associateBy { it.id }
         upsert(found.map { v ->
             val o = fresh[v.id] ?: return@map v
             v.copy(
@@ -174,6 +223,7 @@ interface VideoDao {
 /** Connects the scan engine to the database. */
 class RoomLibrarySink(private val dao: VideoDao) : LibrarySink {
     override suspend fun apply(batch: List<Video>) = dao.applyScanned(batch)
+    override suspend fun relink(oldId: String, newId: String) = dao.relinkVideo(oldId, newId)
     override suspend fun markMissing(ids: List<String>) {
         ids.chunked(500).forEach { dao.markUnavailable(it) }
     }
@@ -215,9 +265,23 @@ private val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
+/**
+ * Version 4 adds an index on playlist_videos.videoId. Additive only: no table is rebuilt, no row is read
+ * or changed. The name is the one Room derives from the entity, so schema validation matches a fresh install.
+ */
+internal val MIGRATION_3_4_SQL = listOf(
+    "CREATE INDEX IF NOT EXISTS `index_playlist_videos_videoId` ON `playlist_videos` (`videoId`)",
+)
+
+private val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        MIGRATION_3_4_SQL.forEach { db.execSQL(it) }
+    }
+}
+
 @Database(
     entities = [Video::class, Playlist::class, PlaylistVideo::class],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -226,7 +290,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context) =
             Room.databaseBuilder(context, AppDatabase::class.java, "hipotv.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

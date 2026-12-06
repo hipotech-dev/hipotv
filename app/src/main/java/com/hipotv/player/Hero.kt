@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -176,7 +178,9 @@ internal fun HeroContent(
     val resumable = video.position > 0
     // [height] is a minimum, not a fixed size. A fixed box was shorter than its own text and
     // buttons on a 1080p TV, so the buttons spilled out of it and sat under the next row.
-    Box(Modifier.fillMaxWidth().heightIn(min = height)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = height)) {
+        // Whether the Favorite label fits is decided by the width actually available, never by playback state.
+        val favoriteIconOnly = HeroActions.favoriteIconOnly(resumable, compact, (maxWidth.value - 16f).toInt())
         Column(
             Modifier.align(Alignment.BottomStart)
                 .fillMaxWidth(if (compact) 1f else 0.58f)
@@ -217,7 +221,7 @@ internal fun HeroContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 HeroButton(
-                    if (resumable) "Resume Watching" else "Play",
+                    HeroActions.playLabel(resumable),
                     Icons.Filled.PlayArrow,
                     primary = true,
                     modifier = Modifier.remembered(memory, HERO_PLAY),
@@ -230,16 +234,15 @@ internal fun HeroContent(
                     ) { onPlay(StartMode.BEGINNING) }
                 }
                 HeroButton(
-                    when {
-                        compact -> "Favorite"
-                        video.favorite -> "In Favorites"
-                        else -> "Add to Favorites"
-                    },
+                    HeroActions.favoriteLabel(compact, video.favorite),
                     if (video.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     active = video.favorite,
-                    // Next to two wide buttons there is no room for a label; the heart alone always fits.
-                    iconOnly = resumable && !compact,
-                    modifier = Modifier.remembered(memory, HERO_FAVORITE),
+                    // Only when the screen is too narrow for every label; then the heart alone still fits.
+                    iconOnly = favoriteIconOnly,
+                    // Both labels get the same width, so toggling a favorite never moves or resizes its neighbours.
+                    modifier = Modifier
+                        .widthIn(min = HeroActions.favoriteMinWidthDp(compact, favoriteIconOnly).dp)
+                        .remembered(memory, HERO_FAVORITE),
                     onClick = onFavorite,
                 )
             }
@@ -288,9 +291,61 @@ private fun HeroButton(
             .clickable(onClick = onClick)
             .padding(horizontal = if (iconOnly) 14.dp else 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
         Icon(icon, contentDescription = if (iconOnly) label else null, tint = tint, modifier = Modifier.size(22.dp))
         if (!iconOnly) Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+/**
+ * Sizes and labels of the Hero buttons, as plain numbers so they can be tested without a screen.
+ *
+ * What went wrong: the buttons share a row inside a column only 58% of the screen wide. A Row gives each child
+ * what is left after the ones before it, so the last button, Favorite, got a sliver. It appeared once a video had
+ * been played: a started video has a position, so the row changed from Play + Favorite to Resume + Play from
+ * Beginning + Favorite, and the third button no longer fitted. The row now takes its natural width (see
+ * [HeroContent]) and this object decides, from the width really available, whether every label fits.
+ */
+internal object HeroActions {
+    private const val GAP_DP = 12
+    private const val LABEL_PADDING_DP = 40      // 20dp on each side
+    private const val ICON_DP = 22
+    private const val ICON_GAP_DP = 8
+    private const val ICON_ONLY_PADDING_DP = 28  // 14dp on each side
+
+    /** Average width of one character at 15sp semibold, rounded up so the estimate errs towards icon-only. */
+    private const val CHAR_DP = 9
+
+    const val ICON_ONLY_WIDTH_DP = ICON_ONLY_PADDING_DP + ICON_DP
+
+    fun playLabel(resumable: Boolean) = if (resumable) "Resume Watching" else "Play"
+
+    const val BEGIN_LABEL = "Play from Beginning"
+
+    fun favoriteLabel(compact: Boolean, favorite: Boolean) = when {
+        compact -> "Favorite"
+        favorite -> "In Favorites"
+        else -> "Add to Favorites"
+    }
+
+    /** Estimated width of a button with its label. */
+    fun widthDp(label: String) = LABEL_PADDING_DP + ICON_DP + ICON_GAP_DP + label.length * CHAR_DP
+
+    /** The width every state of the Favorite label is given, so toggling it does not resize the row. */
+    fun favoriteMinWidthDp(compact: Boolean, iconOnly: Boolean): Int = when {
+        iconOnly -> ICON_ONLY_WIDTH_DP
+        compact -> widthDp(favoriteLabel(true, false))
+        else -> maxOf(widthDp(favoriteLabel(false, true)), widthDp(favoriteLabel(false, false)))
+    }
+
+    /** True when the labels of every visible button do not fit in [availableDp]. Never because of playback state. */
+    fun favoriteIconOnly(resumable: Boolean, compact: Boolean, availableDp: Int): Boolean {
+        val widths = buildList {
+            add(widthDp(playLabel(resumable)))
+            if (resumable && !compact) add(widthDp(BEGIN_LABEL))
+            add(favoriteMinWidthDp(compact, iconOnly = false))
+        }
+        return widths.sum() + GAP_DP * (widths.size - 1) > availableDp
     }
 }

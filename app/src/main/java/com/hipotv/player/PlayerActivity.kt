@@ -59,8 +59,10 @@ import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.media3.session.MediaController
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val aspects = listOf(
     "Fit" to AspectRatioFrameLayout.RESIZE_MODE_FIT,
@@ -234,7 +236,6 @@ class PlayerActivity : ComponentActivity() {
         val startId = if (attachOnly) null else intent.getStringExtra(EXTRA_ID)
         val dao = (application as HipoApp).db.videos()
         lifecycleScope.launch {
-            val byId = dao.all().associateBy { it.id }
             val liveIds = manager.queueIds(c)
             val requested = if (startId == null) emptyList() else queue.takeIf { startId in it } ?: listOf(startId)
             val mode = StartMode.valueOf(intent.getStringExtra(EXTRA_START) ?: StartMode.ASK.name)
@@ -255,12 +256,15 @@ class PlayerActivity : ComponentActivity() {
                 // playing: show the live session. Nothing is prepared, sought or replaced, so the position
                 // and queue are exactly what they were. The stored resume position is older and never wins.
                 if (liveIds.isEmpty()) return@launch finish()
+                // Only the rows of the queue are read, not the whole library, and in chunks SQLite accepts.
+                val byId = dao.getMany(liveIds).associateBy { it.id }
                 videos = liveIds.map { byId[it] ?: Video(it, it, "", "", "", 0, 0, 0) }
                 ready = true
                 controls = true
                 return@launch
             }
             val ids = requested
+            val byId = dao.getMany(ids).associateBy { it.id }
             // Verification gate: a rejected file can never enter the queue, whoever built the list.
             videos = ids.mapNotNull { byId[it] }.filter { it.status().usable }
             val index = videos.indexOfFirst { it.id == startId }
@@ -268,7 +272,8 @@ class PlayerActivity : ComponentActivity() {
                 Toast.makeText(this@PlayerActivity, "This file is not a playable video.", Toast.LENGTH_LONG).show()
                 return@launch finish()
             }
-            val items = videos.map(HipoPlaybackService::mediaItem)
+            // A queue can hold thousands of videos; building their items is not work for the main thread.
+            val items = withContext(Dispatchers.Default) { videos.map(HipoPlaybackService::mediaItem) }
             val position = videos[index].position
             fun begin(from: Long) {
                 c.shuffleModeEnabled = intent.getBooleanExtra(EXTRA_SHUFFLE, false) || prefs.getBoolean("shuffle", false)
@@ -304,6 +309,9 @@ class PlayerActivity : ComponentActivity() {
 
     private fun refresh() {
         val p = controller ?: return
+        // Playing, paused and loading come from the shared state that the mini-player also shows. The manager's
+        // listener on the same controller runs before this screen's, and the half-second loop refreshes it first.
+        val shared = manager.state.value
         val duration = p.duration.takeIf { it > 0 } ?: 0
         // Selected video format, read from the track list: the controller has no ExoPlayer.videoFormat.
         val format = p.currentTracks.groups
@@ -311,7 +319,7 @@ class PlayerActivity : ComponentActivity() {
             ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
         ui = PlayerUi(
             index = p.currentMediaItemIndex,
-            playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED,
+            playing = shared.showsPlaying,
             position = p.currentPosition.coerceAtLeast(0),
             duration = duration,
             repeat = p.repeatMode,
@@ -522,7 +530,7 @@ class PlayerActivity : ComponentActivity() {
             cmd("seekTo", "0 (restart after end)")
             player.seekTo(0)
             player.play()
-        } else if (player.playerError != null || manager.state.value.loadingStalled) {
+        } else if (player.playerError != null || manager.state.value.loadingStalled || manager.state.value.pictureMissing) {
             manager.retry("PlayerActivity")
         } else if (player.playWhenReady) {
             cmd("pause", "user toggle")

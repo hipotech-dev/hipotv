@@ -92,12 +92,23 @@ private enum class Sort(val title: String) {
 
 private enum class Filter(val title: String) { ALL("All"), UNWATCHED("Unwatched"), WATCHED("Watched") }
 
+/**
+ * Case-insensitive without allocating: the old comparators built a new lowercase string for every comparison,
+ * which is what made sorting a large library visibly slow. The input is already in name order from the
+ * database, so the sort runs close to linear time for the default order.
+ */
+private val byNameIgnoringCase: Comparator<Video> = compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+
 private fun sorted(videos: List<Video>, sort: Sort) = when (sort) {
-    Sort.NAME -> videos.sortedBy { it.name.lowercase() }
+    Sort.NAME -> videos.sortedWith(byNameIgnoringCase)
     Sort.DATE -> videos.sortedByDescending { it.dateAdded }
     Sort.SIZE -> videos.sortedByDescending { it.size }
     Sort.DURATION -> videos.sortedByDescending { it.duration }
-    Sort.LOCATION -> videos.sortedWith(compareBy<Video>({ it.volume }, { it.folder.lowercase() }, { it.name.lowercase() }))
+    Sort.LOCATION -> videos.sortedWith(
+        compareBy<Video> { it.volume }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.folder }
+            .then(byNameIgnoringCase),
+    )
 }
 
 /** Remembers the focused card so focus returns to it after the player or a dialog closes. */
@@ -141,13 +152,15 @@ fun HipoScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    val stored by model.videos.collectAsStateWithLifecycle()
+    val libraryView by model.library.collectAsStateWithLifecycle()
     val scanning by model.scanning.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     val playlists by model.playlists.collectAsStateWithLifecycle()
     val entries by model.entries.collectAsStateWithLifecycle()
     val fileChanges by files.libraryChanges.collectAsStateWithLifecycle()
-    val all = remember(stored) { Library.active(stored.orEmpty()) }
+    // Derived off the main thread by the view model; a progress write during playback no longer re-sorts the library here.
+    val view = libraryView ?: LibraryView.EMPTY
+    val all = view.all
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
     var playlist by rememberSaveable { mutableStateOf<String?>(null) }
     var customId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -158,7 +171,7 @@ fun HipoScreen(
     var selected by remember { mutableStateOf<Pair<List<Video>, Video>?>(null) }
     var more by remember { mutableStateOf(false) }
     val compact = isCompact()
-    val loading = stored == null || (scanning && all.isEmpty())
+    val loading = libraryView == null || (scanning && all.isEmpty())
     val memory = remember { FocusMemory() }
     val homeButton = remember { FocusRequester() }
     val railCurrent = remember { FocusRequester() }
@@ -213,7 +226,7 @@ fun HipoScreen(
     val seed = rememberSaveable { Random.nextLong() }
     val hero = remember { HeroState(scope) }
     val homeList = rememberLazyListState()
-    val byId = remember(all) { all.associateBy { it.id } }
+    val byId = view.byId
     val heroPick = remember(all, seed) { Library.heroPick(all, Random(seed)) }
     val followed = hero.followedId?.let { byId[it] }
     val heroVideo = followed ?: heroPick?.video
@@ -382,7 +395,7 @@ fun HipoScreen(
                     SkeletonGrid()
                 } else when (section) {
                     Section.HOME -> Home(
-                        all = all,
+                        view = view,
                         scanning = scanning,
                         listState = homeList,
                         seed = seed,
@@ -436,14 +449,14 @@ fun HipoScreen(
                     else -> {
                         val natural = section == Section.RECENT || section == Section.CONTINUE ||
                             section == Section.HISTORY
-                        val shown = remember(all, section, sort, filter) {
+                        val shown = remember(view, section, sort, filter) {
                             val base = when (section) {
-                                Section.INTERNAL -> Library.internal(all)
-                                Section.EXTERNAL -> Library.external(all)
-                                Section.FAVORITES -> Library.favorites(all)
-                                Section.RECENT -> Library.recentlyAdded(all)
-                                Section.CONTINUE -> Library.continueWatching(all)
-                                Section.HISTORY -> Library.history(all)
+                                Section.INTERNAL -> view.internal
+                                Section.EXTERNAL -> view.external
+                                Section.FAVORITES -> view.favorites
+                                Section.RECENT -> view.recentlyAdded
+                                Section.CONTINUE -> view.continueWatching
+                                Section.HISTORY -> view.history
                                 else -> all
                             }
                             if (natural) {
@@ -575,7 +588,7 @@ fun HipoScreen(
                 memory.restore()
             }
             // Read the live record so favorite changes show immediately.
-            val video = all.firstOrNull { it.id == chosen.id }
+            val video = byId[chosen.id]
             if (video == null) {
                 LaunchedEffect(chosen.id) { close() }
             } else {

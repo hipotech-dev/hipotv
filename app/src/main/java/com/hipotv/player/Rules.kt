@@ -17,6 +17,12 @@ object Rules {
     /** Stable identity: the same file keeps its history after a USB drive is reconnected. */
     fun videoId(volume: String, path: String) = "${volume.lowercase()}|${path.trimStart('/')}"
 
+    /**
+     * Makes [text] safe inside a SQL LIKE pattern that uses `\` as its escape character. Folder names
+     * with `%` or `_` in them would otherwise match unrelated rows.
+     */
+    fun likeEscape(text: String) = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
     fun isWatched(positionMs: Long, durationMs: Long) =
         durationMs > 0 && positionMs >= durationMs * WATCHED_FRACTION
 

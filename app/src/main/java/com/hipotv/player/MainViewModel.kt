@@ -6,10 +6,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,6 +23,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Null until the database has been read, which is when placeholders are shown. */
     val videos: StateFlow<List<Video>?> =
         dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    /**
+     * What the screens show, derived from [videos] on a background thread. Every database change used to
+     * be re-derived on the main thread inside composition, including the progress write that happens every
+     * ten seconds during playback. [mapLatest] drops a result that is already out of date, so a burst of
+     * writes (a scan) costs one derivation, not one per write. Null until the first read finishes.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val library: StateFlow<LibraryView?> = videos
+        .mapLatest { rows -> rows?.let { LibraryView.build(it) } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val playlists = dao.observePlaylists().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val entries = dao.observeEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val scanning = MutableStateFlow(false)
@@ -28,12 +42,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val lastScan = MutableStateFlow<ScanStats?>(null)
     private var job: Job? = null
 
+    private val requests = ScanCoalescer()
+
+    /** Starts a scan, or queues one behind the running scan. Never two at once, and a running scan is not thrown away. */
     fun scan() {
-        // A new scan waits for the old one to finish cancelling, so two scans never write at once.
-        val previous = job
-        previous?.cancel()
+        if (requests.request()) launchScan()
+    }
+
+    private fun launchScan() {
         job = viewModelScope.launch {
-            previous?.join()
+            var cancelled = false
             scanning.value = true
             message.value = "Preparing storage..."
             try {
@@ -43,16 +61,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = stats.summary()
                 scanning.value = false
             } catch (e: CancellationException) {
+                cancelled = true
                 throw e
             } catch (e: Exception) {
                 Log.e("HipoTV", "Scan failed", e)
                 message.value = "Scan could not finish. Check the storage and try again."
                 scanning.value = false
+            } finally {
+                // Requests made while this scan ran become one more scan, started only after this one has finished.
+                if (requests.finished(cancelled)) launchScan()
             }
         }
     }
 
     fun cancelScan() {
+        requests.cancel()
         job?.cancel()
         scanning.value = false
         message.value = "Scan cancelled"

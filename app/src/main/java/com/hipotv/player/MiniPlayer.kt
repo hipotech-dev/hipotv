@@ -126,8 +126,8 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
             IconControl(Icons.Filled.SkipPrevious, "Previous video", enabled = true) { manager.previous() }
         }
         IconControl(
-            if (state.playing && !state.loadingStalled) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            if (state.playing && !state.loadingStalled) "Pause" else "Play",
+            if (state.showsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            if (state.showsPlaying) "Pause" else "Play",
             active = true,
         ) { manager.togglePlayPause() }
         IconControl(Icons.Filled.SkipNext, "Next video", enabled = state.hasNext) { manager.next() }
