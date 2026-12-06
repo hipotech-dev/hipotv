@@ -72,7 +72,7 @@ internal class UpdateDownloader(context: Context) {
                 conn.getHeaderField("Content-Range").orEmpty().startsWith("bytes $have-")
             if (!resumed) have = 0
             val expected = u.apkSize - have
-            val announced = conn.contentLengthLong
+            val announced = conn.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
             if (announced > 0 && announced != expected) throw IOException("server announced $announced bytes, expected $expected")
 
             var lastReport = 0L
