@@ -26,9 +26,15 @@ internal object PlayerStartPolicy {
         requestedId: String?,
         requestedQueue: List<String>,
         fromBeginning: Boolean,
+        /**
+         * False when the session is idle, finished, failed or stuck loading. Choosing that video again
+         * must start it afresh, otherwise the user is shown the dead session and Play does nothing.
+         */
+        sessionHealthy: Boolean = true,
     ): StartAction = when {
         requestedId == null -> StartAction.ATTACH
         fromBeginning -> StartAction.REPLACE
+        !sessionHealthy -> StartAction.REPLACE
         playingId == requestedId && requestedId in playingQueue -> StartAction.ATTACH
         playingId == requestedId && playingQueue == requestedQueue -> StartAction.ATTACH
         else -> StartAction.REPLACE
@@ -41,6 +47,10 @@ internal object PlayerStartPolicy {
  */
 internal class LoadingWatchdog(private val limitMs: Long = LIMIT_MS) {
     private var since: Long? = null
+
+    fun reset() {
+        since = null
+    }
 
     /** Feed every state change. Returns true once buffering has lasted longer than the limit. */
     fun stalled(buffering: Boolean, nowMs: Long): Boolean {

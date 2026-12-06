@@ -119,6 +119,10 @@ class PlayerActivity : ComponentActivity() {
 
         view = PlayerView(this).apply {
             useController = false
+            // PlayerView keeps a black "shutter" over the picture until it hears the first rendered frame. A
+            // view that joins a session already playing may never hear it, which shows black with sound.
+            // A transparent shutter lets the decoded picture show whether or not that event arrives.
+            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
             resizeMode = aspects[aspect].second
             setKeepContentOnPlayerReset(true)
             isFocusable = false
@@ -240,6 +244,7 @@ class PlayerActivity : ComponentActivity() {
                 requestedId = startId,
                 requestedQueue = requested,
                 fromBeginning = mode == StartMode.BEGINNING,
+                sessionHealthy = !manager.isUnhealthy(c),
             )
             PlaybackLog.ui(
                 "PlayerActivity", "load",
@@ -517,7 +522,9 @@ class PlayerActivity : ComponentActivity() {
             cmd("seekTo", "0 (restart after end)")
             player.seekTo(0)
             player.play()
-        } else if (player.playWhenReady && player.playerError == null && !manager.state.value.loadingStalled) {
+        } else if (player.playerError != null || manager.state.value.loadingStalled) {
+            manager.retry("PlayerActivity")
+        } else if (player.playWhenReady) {
             cmd("pause", "user toggle")
             player.pause()
         } else {
