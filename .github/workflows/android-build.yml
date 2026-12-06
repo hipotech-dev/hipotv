@@ -100,7 +100,7 @@ jobs:
           pkg=$(grep -m1 -oP "^package: name='\K[^']+" <<< "$badging" || true)
           code=$(grep -m1 -oP "versionCode='\K[0-9]+" <<< "$badging" || true)
           name=$(grep -m1 -oP "versionName='\K[^']+" <<< "$badging" || true)
-          minsdk=$(grep -m1 -oP "^sdkVersion:'\K[0-9]+" <<< "$badging" || true)
+          minsdk=$(grep -m1 -oP "^(minSdkVersion|sdkVersion):'\K[0-9]+" <<< "$badging" || true)
           echo "APK facts: package=$pkg versionCode=$code versionName=$name minSdk=$minsdk"
           [ -n "$pkg" ] && [ -n "$code" ] && [ -n "$name" ] && [ -n "$minsdk" ] || { echo "::error::Could not read package, version or minSdk from the APK"; echo "$badging" | head -5; exit 1; }
           [ "$pkg" = "com.hipotv.player" ] || { echo "::error::Unexpected package $pkg"; exit 1; }
