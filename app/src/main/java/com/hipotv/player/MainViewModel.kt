@@ -29,8 +29,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
 
     fun scan() {
-        job?.cancel()
+        // A new scan waits for the old one to finish cancelling, so two scans never write at once.
+        val previous = job
+        previous?.cancel()
         job = viewModelScope.launch {
+            previous?.join()
             scanning.value = true
             message.value = "Preparing storage..."
             try {

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -44,7 +45,8 @@ class PlaybackManager(private val app: Application) {
     private val waiting = ArrayList<(MediaController) -> Unit>()
 
     /** The one view that currently shows the video. Setting a new owner takes the surface from the old one. */
-    private var owner: PlayerView? = null
+    private val surface = SurfaceOwner<PlayerView>()
+    private val failures = ArrayList<() -> Unit>()
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = refresh()
@@ -53,10 +55,14 @@ class PlaybackManager(private val app: Application) {
         override fun onDisconnected(controller: MediaController) = reset()
     }
 
-    /** Runs [block] once connected, connecting first if needed. */
-    fun withController(block: (MediaController) -> Unit) {
+    /**
+     * Runs [block] once connected, connecting first if needed. [onFailure] runs instead if the
+     * service cannot be reached, so a screen waiting for the player never waits forever.
+     */
+    fun withController(onFailure: () -> Unit = {}, block: (MediaController) -> Unit) {
         controller?.let { return block(it) }
         waiting += block
+        failures += onFailure
         if (future != null) return
         val token = SessionToken(app, ComponentName(app, HipoPlaybackService::class.java))
         val connecting = MediaController.Builder(app, token).setListener(disconnect).buildAsync()
@@ -66,30 +72,49 @@ class PlaybackManager(private val app: Application) {
                 val c = connecting.get()
                 controller = c
                 c.addListener(listener)
-                owner?.player = c
+                surface.current?.player = c
                 refresh()
                 val run = waiting.toList()
                 waiting.clear()
+                failures.clear()
                 run.forEach { it(c) }
-            } catch (e: Exception) {
+            } catch (e: java.util.concurrent.ExecutionException) {
+                // The service refused or died while connecting. Tell every waiter instead of leaving them hanging.
                 Log.w(TAG, "Cannot connect to playback service", e)
                 future = null
                 waiting.clear()
+                val failed = failures.toList()
+                failures.clear()
+                failed.forEach { it() }
+            } catch (e: java.util.concurrent.CancellationException) {
+                Log.w(TAG, "Connection to playback service cancelled", e)
+                future = null
+                waiting.clear()
+                failures.clear()
             }
         }, ContextCompat.getMainExecutor(app))
     }
 
     /** Gives [view] the video surface. Any other view is detached first, so two views never compete. */
     fun attach(view: PlayerView) {
-        if (owner !== view) owner?.player = null
-        owner = view
+        surface.acquire(view)?.player = null
         view.player = controller
+        nudgeFrame()
     }
 
+    /** Lets go of the surface, but only if [view] still owns it: a late detach must not blank a newer owner. */
     fun detach(view: PlayerView) {
-        if (owner === view) {
-            view.player = null
-            owner = null
+        if (surface.release(view)) view.player = null
+    }
+
+    /**
+     * A paused video shown on a brand-new surface can stay black until the next frame is decoded.
+     * Seeking to the current position makes the player draw it again. Needs device verification.
+     */
+    private fun nudgeFrame() {
+        val c = controller ?: return
+        if (c.playbackState == Player.STATE_READY && !c.playWhenReady && c.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+            c.seekTo(c.currentPosition)
         }
     }
 
@@ -97,7 +122,12 @@ class PlaybackManager(private val app: Application) {
         _state.value = PlaybackState.from(controller?.let(::snapshot))
     }
 
-    private fun snapshot(p: Player) = PlayerSnapshot(
+    private fun snapshot(p: Player): PlayerSnapshot {
+        val videoGroups = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        return snapshotOf(p, hasVideoTrack = videoGroups.isNotEmpty(), videoSelected = videoGroups.any { it.isSelected })
+    }
+
+    private fun snapshotOf(p: Player, hasVideoTrack: Boolean, videoSelected: Boolean) = PlayerSnapshot(
         mediaId = p.currentMediaItem?.mediaId,
         title = p.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty(),
         count = p.mediaItemCount,
@@ -112,6 +142,8 @@ class PlaybackManager(private val app: Application) {
         shuffle = p.shuffleModeEnabled,
         speed = p.playbackParameters.speed,
         error = p.playerError?.errorCodeName,
+        hasVideoTrack = hasVideoTrack,
+        videoSelected = videoSelected,
     )
 
     fun queueIds(c: MediaController): List<String> = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }
@@ -143,6 +175,8 @@ class PlaybackManager(private val app: Application) {
     /** Ends playback for good: clears the queue, disconnects and lets the service release the player. */
     fun stop() {
         controller?.run {
+            // Pausing first makes the service save the position before the queue is cleared.
+            pause()
             stop()
             clearMediaItems()
         }
@@ -155,7 +189,8 @@ class PlaybackManager(private val app: Application) {
         future = null
         controller = null
         waiting.clear()
-        owner?.player = null
+        failures.clear()
+        surface.current?.player = null
         _state.value = PlaybackState()
     }
 

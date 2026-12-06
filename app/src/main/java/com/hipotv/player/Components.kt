@@ -35,6 +35,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -245,9 +251,11 @@ fun VideoCard(
     modifier: Modifier = Modifier,
     preview: HoverPreview? = null,
     onFocusVideo: ((Video) -> Unit)? = null,
+    onFavorite: ((Video) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val hold = remember { OkHoldGesture() }
     val ms = HipoSettings.animMs(180)
     val lift by animateFloatAsState(if (focused) 1.08f else 1f, tween(ms, easing = FastOutSlowInEasing), label = "lift")
     val glow by animateDpAsState(if (focused) 20.dp else 0.dp, tween(ms), label = "glow")
@@ -271,6 +279,21 @@ fun VideoCard(
                     onFocusVideo?.invoke(video)
                 } else {
                     preview?.onBlur(video.id)
+                }
+            }
+            .onPreviewKeyEvent { e ->
+                // A remote has no hover or right-click: holding OK is the favorite shortcut.
+                val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+                if (onFavorite == null || !ok) return@onPreviewKeyEvent false
+                if (e.type == KeyEventType.KeyDown) {
+                    val native = e.nativeKeyEvent
+                    when (hold.onDown(native.repeatCount, native.eventTime - native.downTime)) {
+                        HoldResult.TRIGGER -> { onFavorite(video); true }
+                        HoldResult.CONSUME -> true
+                        HoldResult.PASS -> false
+                    }
+                } else {
+                    e.type == KeyEventType.KeyUp && hold.onUp()
                 }
             }
             .graphicsLayer {
@@ -337,7 +360,17 @@ fun VideoCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(detail(video), fontSize = 12.sp, color = if (focused) Muted else Faint, maxLines = 1)
+            Text(
+                // The hint is only shown on the focused card, where it is actionable.
+                if (focused && onFavorite != null) {
+                    if (video.favorite) "Hold OK to remove favorite" else "Hold OK to add favorite"
+                } else {
+                    detail(video)
+                },
+                fontSize = 12.sp,
+                color = if (focused) Muted else Faint,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -172,11 +173,13 @@ internal fun HeroContent(
     onFavorite: () -> Unit,
 ) {
     val resumable = video.position > 0
-    Box(Modifier.fillMaxWidth().height(height)) {
+    // [height] is a minimum, not a fixed size. A fixed box was shorter than its own text and
+    // buttons on a 1080p TV, so the buttons spilled out of it and sat under the next row.
+    Box(Modifier.fillMaxWidth().heightIn(min = height)) {
         Column(
             Modifier.align(Alignment.BottomStart)
                 .fillMaxWidth(if (compact) 1f else 0.58f)
-                .padding(start = 8.dp, end = 8.dp, bottom = 16.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Crossfade(
@@ -248,15 +251,16 @@ private fun HeroButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        if (focused) 1.06f else 1f,
+        if (focused) 1.04f else 1f,
         tween(HipoSettings.animMs(150), easing = FastOutSlowInEasing),
         label = "heroButton",
     )
     val shape = CircleShape
     val fill = when {
         primary -> Accent
-        focused -> Color(0x55FFFFFF)
-        else -> Color(0x2EFFFFFF)
+        // Solid dark fills keep the buttons readable over any artwork, bright or dark.
+        focused -> Focused
+        else -> Color(0xE60A111E)
     }
     val tint = when {
         primary -> Ink

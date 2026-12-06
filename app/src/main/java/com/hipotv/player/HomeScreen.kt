@@ -126,7 +126,7 @@ internal fun Home(
             }
         }
         items(rows, key = { it.key }) { row ->
-            CardRow(row, cardWidth, memory, preview, onFollow, seeAll, open)
+            CardRow(row, cardWidth, memory, preview, onFollow, { onFavorite(it.id) }, seeAll, open)
         }
         if (playlists.isNotEmpty() || custom.isNotEmpty()) {
             item(key = "playlists") {
@@ -181,6 +181,7 @@ private fun CardRow(
     memory: FocusMemory,
     preview: HoverPreview,
     onFollow: (Video) -> Unit,
+    onFavorite: (Video) -> Unit,
     seeAll: (Section) -> Unit,
     open: (List<Video>, Video) -> Unit,
 ) {
@@ -200,6 +201,7 @@ private fun CardRow(
                     Modifier.remembered(memory, "${row.key}/${v.id}").width(cardWidth),
                     preview = preview,
                     onFocusVideo = onFollow,
+                    onFavorite = onFavorite,
                 ) { open(row.videos, v) }
             }
         }

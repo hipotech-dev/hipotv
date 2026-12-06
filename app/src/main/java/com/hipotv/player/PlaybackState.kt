@@ -20,7 +20,14 @@ data class PlayerSnapshot(
     val shuffle: Boolean = false,
     val speed: Float = 1f,
     val error: String? = null,
+    /** The media has a video track at all. */
+    val hasVideoTrack: Boolean = false,
+    /** The player chose a video track to render. False with [hasVideoTrack] means picture cannot be shown. */
+    val videoSelected: Boolean = false,
 )
+
+/** Where playback is, as one explicit value instead of several booleans. */
+enum class PlaybackPhase { IDLE, BUFFERING, PLAYING, PAUSED, ENDED, ERROR }
 
 /** What both the full-screen player and the mini-player show. One source, so they cannot disagree. */
 data class PlaybackState(
@@ -40,7 +47,26 @@ data class PlaybackState(
     val shuffle: Boolean = false,
     val speed: Float = 1f,
     val error: String? = null,
+    val hasVideoTrack: Boolean = false,
+    val videoSelected: Boolean = false,
 ) {
+    /**
+     * Sound is playing but the picture is not: the file has video this device cannot decode. Media3
+     * drops such a track silently, which is how a video ends up behaving like an audio file.
+     */
+    val audioOnlyFallback: Boolean
+        get() = active && hasVideoTrack && !videoSelected && !buffering && error == null
+
+    val phase: PlaybackPhase
+        get() = when {
+            !active -> PlaybackPhase.IDLE
+            error != null -> PlaybackPhase.ERROR
+            ended -> PlaybackPhase.ENDED
+            buffering -> PlaybackPhase.BUFFERING
+            playing -> PlaybackPhase.PLAYING
+            else -> PlaybackPhase.PAUSED
+        }
+
     val progress: Float get() = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
 
     /** The mini-player shows while something is loaded and the full-screen player is not in front. */
@@ -67,6 +93,8 @@ data class PlaybackState(
                 shuffle = s.shuffle,
                 speed = s.speed,
                 error = s.error,
+                hasVideoTrack = s.hasVideoTrack,
+                videoSelected = s.videoSelected,
             )
         }
     }

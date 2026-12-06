@@ -27,6 +27,8 @@ class MainActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val rescan = Runnable { model.scan() }
     private val resumes = mutableIntStateOf(0)
+    /** Counts launches from the launcher into an already running app, so the screen can reset to Home. */
+    private val launches = mutableIntStateOf(0)
 
     private val askPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) toast("Permission denied. You can still add folders.")
@@ -78,6 +80,7 @@ class MainActivity : ComponentActivity() {
                 model = model,
                 files = filesModel,
                 resumeCount = resumes.intValue,
+                launchCount = launches.intValue,
                 onPlay = { list, video, shuffle, start -> PlayerActivity.start(this, list, video, shuffle, start) },
                 onRename = { video, name -> files.rename(video, name) },
                 onDelete = { video -> files.delete(video) },
@@ -90,6 +93,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 onGrantFiles = ::grantFileAccess,
+                onExit = ::exitApp,
             )
         }
         val filter = IntentFilter().apply {
@@ -127,6 +131,26 @@ class MainActivity : ComponentActivity() {
             }
         }
         toast("This TV has no screen for this setting. See the instructions shown.")
+    }
+
+    /**
+     * The one exit path, used by Settings and by double Back. Playback follows the user's
+     * "keep playing" choice: on, the service keeps playing with its notification; off, it stops
+     * (which saves the position first). Either way no screen of this app is left behind.
+     */
+    private fun exitApp() {
+        val playback = (application as HipoApp).playback
+        if (!PlaybackSettings.continueInBackground(this)) playback.stop()
+        finishAffinity()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Opened again from the launcher (not from Recents): start clean.
+        val fromLauncher = intent.action == Intent.ACTION_MAIN &&
+            (intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))
+        val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (fromLauncher && !fromHistory) launches.intValue++
     }
 
     override fun onResume() {

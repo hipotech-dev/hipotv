@@ -43,6 +43,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.content.ContextCompat
 import androidx.core.util.Consumer
 import androidx.activity.result.contract.ActivityResultContracts
@@ -79,6 +81,9 @@ class PlayerActivity : ComponentActivity() {
     private var pip by mutableStateOf(false)
     private var continueBackground by mutableStateOf(true)
     private var swallowedKey = 0
+    /** True when Android rebuilt this activity: the player already holds the queue, so only attach to it. */
+    private var recreated = false
+    private var warnedAudioOnly: String? = null
 
     private var ui by mutableStateOf(PlayerUi())
     private var controls by mutableStateOf(false)
@@ -96,6 +101,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        recreated = savedInstanceState != null
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         aspect = prefs.getInt("aspect", 0).coerceIn(0, aspects.lastIndex)
         seekSeconds = prefs.getInt("seek", 10)
@@ -112,10 +118,17 @@ class PlayerActivity : ComponentActivity() {
         addOnPictureInPictureModeChangedListener(pipListener)
         setContent { HipoTheme { Screen() } }
         askNotificationPermissionOnce()
-        manager.withController { c ->
+        manager.withController(onFailure = {
+            if (!isDestroyed) {
+                Toast.makeText(this, "Cannot start the player. Please try again.", Toast.LENGTH_LONG).show()
+                finish()
+            }
+        }) { c ->
+            // The user may have left before the connection finished: do not listen from a dead screen.
+            if (isDestroyed || isFinishing) return@withController
             controller = c
             c.addListener(listener)
-            load(c)
+            load(c, attachOnly = recreated)
         }
     }
 
@@ -160,7 +173,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        controller?.let { load(it) }
+        controller?.let { load(it, attachOnly = false) }
     }
 
     override fun onStart() {
@@ -188,10 +201,24 @@ class PlayerActivity : ComponentActivity() {
                 controls = true
             }
         }
+
+        // A video track the device cannot decode is dropped without an error. Say so, once per video.
+        override fun onTracksChanged(tracks: Tracks) {
+            val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+            val id = controller?.currentMediaItem?.mediaId
+            if (video.isNotEmpty() && video.none { it.isSelected } && id != null && id != warnedAudioOnly) {
+                warnedAudioOnly = id
+                Toast.makeText(
+                    this@PlayerActivity,
+                    "This device cannot decode the picture of this video. Only the sound will play.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
     }
 
-    private fun load(c: MediaController) {
-        val startId = intent.getStringExtra(EXTRA_ID)
+    private fun load(c: MediaController, attachOnly: Boolean) {
+        val startId = if (attachOnly) null else intent.getStringExtra(EXTRA_ID)
         val dao = (application as HipoApp).db.videos()
         lifecycleScope.launch {
             val byId = dao.all().associateBy { it.id }
@@ -263,11 +290,13 @@ class PlayerActivity : ComponentActivity() {
 
     @Composable
     private fun Screen() {
-        // Keeps the timeline current and saves progress about every ten seconds.
+        // Keeps the timeline current. It only runs while the screen is visible.
         LaunchedEffect(Unit) {
-            while (true) {
-                delay(500)
-                refresh()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(500)
+                    refresh()
+                }
             }
         }
         LaunchedEffect(controls, panel, interaction, ui.playing) {

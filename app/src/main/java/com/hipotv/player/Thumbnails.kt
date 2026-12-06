@@ -22,7 +22,9 @@ private const val MAX_CACHE_BYTES = 150L * 1024 * 1024
 object ThumbnailStore {
     // Decoding video frames is heavy; TV boxes cannot do many at once.
     private val decoders = Semaphore(2)
-    private val unreadable = ConcurrentHashMap<String, Boolean>()
+    /** Pictures that failed, with when. A failure expires, so a reconnected drive is tried again. */
+    private val unreadable = ConcurrentHashMap<String, Long>()
+    private const val RETRY_AFTER_MS = 120_000L
 
     private fun folder(context: Context) = File(context.cacheDir, "thumbnails")
 
@@ -35,13 +37,13 @@ object ThumbnailStore {
         val target = File(folder(context), "$key.jpg")
         when {
             target.length() > 0 -> target
-            unreadable.containsKey(key) -> null
+            unreadable[key]?.let { System.currentTimeMillis() - it < RETRY_AFTER_MS } == true -> null
             else -> decoders.withPermit {
                 if (target.length() > 0) {
                     target
                 } else {
                     val made = create(context, video, target, if (large) WIDTH_LARGE else WIDTH)
-                    if (made == null) unreadable[key] = true
+                    if (made == null) unreadable[key] = System.currentTimeMillis() else unreadable.remove(key)
                     made
                 }
             }
@@ -66,6 +68,9 @@ object ThumbnailStore {
             }
             target.parentFile?.mkdirs()
             part.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+            // Free the bitmaps now; they can be several megabytes each on a TV box.
+            if (small !== frame) frame.recycle()
+            small.recycle()
             return if (part.renameTo(target)) target else null
         } catch (e: IOException) {
             Log.w("HipoTV", "Cannot save thumbnail for ${video.name}", e)

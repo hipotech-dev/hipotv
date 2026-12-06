@@ -1,6 +1,9 @@
 package com.hipotv.player
 
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusGroup
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -40,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -52,6 +56,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +67,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 internal enum class Section(val title: String, val icon: ImageVector) {
@@ -121,14 +127,17 @@ fun HipoScreen(
     model: MainViewModel,
     files: FilesViewModel,
     resumeCount: Int,
+    launchCount: Int,
     onPlay: (List<Video>, Video, Boolean, StartMode) -> Unit,
     onRename: (Video, String) -> Unit,
     onDelete: (Video) -> Unit,
     onGrant: () -> Unit,
     onAddFolder: () -> Unit,
     onGrantFiles: () -> Unit,
+    onExit: () -> Unit,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val stored by model.videos.collectAsStateWithLifecycle()
     val scanning by model.scanning.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
@@ -200,12 +209,27 @@ fun HipoScreen(
     val delayStep = HipoSettings.sidebarDelay.value
     var railFocused by remember { mutableStateOf(false) }
     var railOpen by remember { mutableStateOf(!autoHide || pinned) }
-    LaunchedEffect(railFocused, pinned, autoHide, delayStep) {
-        if (railFocused || pinned || !autoHide) {
-            railOpen = true
-        } else {
-            delay(HipoSettings.collapseDelayMs)
-            railOpen = false
+    // Set when a destination is chosen in the sidebar; cleared once focus has left it. Without it the
+    // sidebar stayed open because focus was still on the item that had just been pressed.
+    var selectionDismissed by remember { mutableStateOf(false) }
+    val contentFocus = remember { FocusRequester() }
+    LaunchedEffect(railFocused) { if (!railFocused) selectionDismissed = false }
+    LaunchedEffect(railFocused, pinned, autoHide, delayStep, selectionDismissed) {
+        when (SidebarPolicy.next(railFocused, pinned, autoHide, selectionDismissed)) {
+            SidebarAction.OPEN -> railOpen = true
+            SidebarAction.CLOSE_NOW -> railOpen = false
+            SidebarAction.CLOSE_AFTER_DELAY -> {
+                if (railOpen) delay(HipoSettings.collapseDelayMs)
+                railOpen = false
+            }
+        }
+    }
+    /** Moves the remote from the sidebar into the page, waiting for the new page to be laid out. */
+    val focusContent: () -> Unit = {
+        scope.launch {
+            repeat(2) { withFrameNanos { } }
+            val moved = runCatching { contentFocus.requestFocus() }.getOrDefault(false)
+            if (!moved && railFocused) focusManager.moveFocus(FocusDirection.Right)
         }
     }
     val shifted = pinned || !autoHide
@@ -231,12 +255,46 @@ fun HipoScreen(
     LaunchedEffect(resumeCount) { memory.restore() }
     // The file manager changed videos on storage.
     LaunchedEffect(fileChanges) { if (fileChanges > 0) model.scan() }
+    // Lowest priority: Back on a bare Home page. Popups, players and the sidebar are handled before it.
+    val exitPolicy = remember { DoubleBackExit() }
+    BackHandler(enabled = section == Section.HOME && playlist == null && customId == null) {
+        if (exitPolicy.onBack(SystemClock.elapsedRealtime())) {
+            onExit()
+        } else {
+            Toast.makeText(context, "Press Back again to exit", Toast.LENGTH_SHORT).show()
+        }
+    }
     BackHandler(enabled = section != Section.HOME || playlist != null || customId != null) {
         if (playlist != null || customId != null) {
             playlist = null
             customId = null
         } else {
             section = Section.HOME
+            runCatching { homeButton.requestFocus() }
+        }
+    }
+
+    // Back with the sidebar open closes it first.
+    BackHandler(enabled = !compact && railFocused && railOpen && !pinned && autoHide) {
+        selectionDismissed = true
+        focusContent()
+    }
+    // Launching from the launcher again starts from a clean Home: no stale popup, sidebar or page.
+    LaunchedEffect(launchCount) {
+        if (launchCount == 0) return@LaunchedEffect
+        section = Section.HOME
+        playlist = null
+        customId = null
+        selected = null
+        more = false
+        query = ""
+        selectionDismissed = false
+        railOpen = !autoHide || pinned
+        exitPolicy.reset()
+        memory.last = if (heroOn) HERO_PLAY else null
+        memory.restore()
+        if (!heroOn && !compact) {
+            withFrameNanos { }
             runCatching { homeButton.requestFocus() }
         }
     }
@@ -248,6 +306,12 @@ fun HipoScreen(
         playlist = null
         customId = null
         more = false
+        // A remembered card from the page we just left would pull focus back later.
+        memory.pending = null
+        if (!compact) {
+            if (railFocused) selectionDismissed = true
+            focusContent()
+        }
     }
 
     val header: @Composable (String?) -> Unit = { title ->
@@ -323,7 +387,7 @@ fun HipoScreen(
                         },
                     )
                     Section.SEARCH -> SearchScreen(all, query, { query = it }, memory, open)
-                    Section.SETTINGS -> SettingsScreen(model, scanning, onAddFolder, onGrant)
+                    Section.SETTINGS -> SettingsScreen(model, scanning, onAddFolder, onGrant, onExit)
                     Section.ABOUT -> AboutScreen(all)
                     Section.PLAYLISTS -> PlaylistsScreen(
                         model = model,
@@ -410,7 +474,7 @@ fun HipoScreen(
                                 }
                             }
                         } else {
-                            Grid(shown, section.name, memory, open)
+                            Grid(shown, section.name, memory, open) { model.toggleFavorite(it.id) }
                         }
                     }
                 }
@@ -446,7 +510,10 @@ fun HipoScreen(
                     Column {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             if (heroOn) HeroBackdrop(heroVideo, if (scrolledPast) 0.35f else 1f, Modifier.fillMaxWidth().fillMaxHeight(0.78f))
-                            page(Modifier.fillMaxSize().padding(start = contentStart))
+                            page(
+                                Modifier.fillMaxSize().padding(start = contentStart)
+                                    .focusRequester(contentFocus).focusGroup(),
+                            )
                             NavRail(
                                 current = section,
                                 expanded = railOpen,
@@ -455,6 +522,7 @@ fun HipoScreen(
                                 homeButton = homeButton,
                                 currentItem = railCurrent,
                                 onFocusChange = { railFocused = it },
+                                onNavigate = { if (selectionDismissed) selectionDismissed = false },
                                 onTogglePin = { HipoSettings.toggle(HipoSettings.sidebarPinned) },
                                 onSelect = go,
                             )
@@ -644,7 +712,13 @@ internal fun PlaylistCard(title: String, subtitle: String, modifier: Modifier, c
 }
 
 @Composable
-internal fun Grid(videos: List<Video>, tag: String, memory: FocusMemory, open: (List<Video>, Video) -> Unit) {
+internal fun Grid(
+    videos: List<Video>,
+    tag: String,
+    memory: FocusMemory,
+    open: (List<Video>, Video) -> Unit,
+    onFavorite: ((Video) -> Unit)? = null,
+) {
     if (videos.isEmpty()) {
         Text("Nothing here yet.", color = Muted, modifier = Modifier.padding(vertical = 24.dp))
         return
@@ -656,7 +730,7 @@ internal fun Grid(videos: List<Video>, tag: String, memory: FocusMemory, open: (
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         items(videos, key = { it.id }) { v ->
-            VideoCard(v, Modifier.remembered(memory, "$tag/${v.id}")) { open(videos, v) }
+            VideoCard(v, Modifier.remembered(memory, "$tag/${v.id}"), onFavorite = onFavorite) { open(videos, v) }
         }
     }
 }

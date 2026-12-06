@@ -41,6 +41,7 @@ internal fun SettingsScreen(
     scanning: Boolean,
     onAddFolder: () -> Unit,
     onGrant: () -> Unit,
+    onExit: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -163,6 +164,15 @@ internal fun SettingsScreen(
         item { SettingRow("Add folder", "Authorize a location the scan cannot reach on its own", "") { onAddFolder() } }
         if (!model.scanner.hasPermission()) {
             item { SettingRow("Grant storage access", "Needed to find videos on this device", "") { onGrant() } }
+        }
+
+        item { Group("APPLICATION") }
+        item {
+            SettingRow(
+                "Exit HipoTV",
+                if (background) "Closes the app. Playback keeps going in the background" else "Closes the app and stops playback",
+                "",
+            ) { onExit() }
         }
     }
 }
