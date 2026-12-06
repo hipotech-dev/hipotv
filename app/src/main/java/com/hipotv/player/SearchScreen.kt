@@ -40,6 +40,8 @@ internal fun SearchScreen(
     onQuery: (String) -> Unit,
     memory: FocusMemory,
     open: (List<Video>, Video) -> Unit,
+    preview: HoverPreview? = null,
+    onFavorite: ((Video) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val history = remember { SearchHistory(context) }
@@ -80,7 +82,7 @@ internal fun SearchScreen(
                     }
                 }
                 Heading("Results (${results.size})")
-                Grid(results, "search", memory, openResult)
+                Grid(results, "search", memory, openResult, preview, onFavorite)
             }
         }
     }

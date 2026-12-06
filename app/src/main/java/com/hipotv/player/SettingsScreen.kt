@@ -12,6 +12,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,7 +54,11 @@ internal fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val message by model.message.collectAsStateWithLifecycle()
     var background by remember { mutableStateOf(PlaybackSettings.continueInBackground(context)) }
+    var confirming by remember { mutableStateOf(false) }
     val s = HipoSettings
+    if (confirming) {
+        ExitDialog(onConfirm = { confirming = false; onExit() }, onCancel = { confirming = false })
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = 32.dp),
@@ -106,6 +117,11 @@ internal fun SettingsScreen(
         item {
             SettingRow("Preview sound", "Off by default; previews never interrupt what is playing", onOff(s.previewSound.value), on = s.previewSound.value) {
                 s.toggle(s.previewSound)
+            }
+        }
+        item {
+            SettingRow("Preview delay", "How long to rest on a video before its preview starts", "${s.previewDelayMs} ms") {
+                s.cycle(s.previewDelay, s.previewDelaySteps.size)
             }
         }
         item {
@@ -168,11 +184,36 @@ internal fun SettingsScreen(
 
         item { Group("APPLICATION") }
         item {
+            SettingRow("Confirm before exit", "Ask before Exit HipoTV closes the app", onOff(s.confirmExit.value), on = s.confirmExit.value) {
+                s.toggle(s.confirmExit)
+            }
+        }
+        item {
             SettingRow(
                 "Exit HipoTV",
-                if (background) "Closes the app. Playback keeps going in the background" else "Closes the app and stops playback",
+                "Stops playback, removes the notification and closes the app. The Home button does not do this",
                 "",
-            ) { onExit() }
+            ) { if (s.confirmExit.value) confirming = true else onExit() }
+        }
+    }
+}
+
+/** Asks before the one action that ends playback and closes the app. Focus starts on Cancel so a stray OK is safe. */
+@Composable
+private fun ExitDialog(onConfirm: () -> Unit, onCancel: () -> Unit) {
+    val cancel = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
+    Dialog(onDismissRequest = onCancel) {
+        Column(
+            Modifier.background(Panel, RoundedCornerShape(16.dp)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text("Exit HipoTV?", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Playback will stop and the app will close.", color = Muted, fontSize = 15.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ActionButton(Icons.Filled.Close, "Cancel", Modifier.focusRequester(cancel).width(140.dp), onClick = onCancel)
+                ActionButton(Icons.Filled.PowerSettingsNew, "Exit", Modifier.width(140.dp), primary = true, onClick = onConfirm)
+            }
         }
     }
 }

@@ -49,7 +49,14 @@ data class PlaybackState(
     val error: String? = null,
     val hasVideoTrack: Boolean = false,
     val videoSelected: Boolean = false,
+    /** Whether this screen is talking to the playback session. Not part of the player's own state. */
+    val connection: Connection = Connection.CONNECTED,
+    /** Loading has lasted too long. The screen shows a retry instead of "Loading" for ever. */
+    val loadingStalled: Boolean = false,
 ) {
+    /** "Loading" is only shown while it is believed. After the time limit it becomes a recoverable error. */
+    val loading: Boolean get() = active && buffering && !loadingStalled && error == null
+
     /**
      * Sound is playing but the picture is not: the file has video this device cannot decode. Media3
      * drops such a track silently, which is how a video ends up behaving like an audio file.
@@ -65,6 +72,21 @@ data class PlaybackState(
             buffering -> PlaybackPhase.BUFFERING
             playing -> PlaybackPhase.PLAYING
             else -> PlaybackPhase.PAUSED
+        }
+
+    /**
+     * The one message every screen shows when playback is not healthy, so the full-screen player and the
+     * mini-player cannot disagree, and a broken video is never presented as one that is playing.
+     * Null when nothing is wrong.
+     */
+    val problem: String?
+        get() = when {
+            !active -> if (connection == Connection.FAILED) "Cannot reach the player. Please try again." else null
+            error != null -> "Cannot play this video ($error). Press play to try again."
+            audioOnlyFallback -> "This device cannot decode the picture of this video. Only the sound is playing."
+            loadingStalled -> "Still loading. The file may be unavailable. Press play to try again."
+            connection != Connection.CONNECTED -> "Reconnecting to the player..."
+            else -> null
         }
 
     val progress: Float get() = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f

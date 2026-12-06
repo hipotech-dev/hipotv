@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onGrantFiles = ::grantFileAccess,
                 onExit = ::exitApp,
+                onLeave = ::leaveApp,
             )
         }
         val filter = IntentFilter().apply {
@@ -134,13 +135,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * The one exit path, used by Settings and by double Back. Playback follows the user's
-     * "keep playing" choice: on, the service keeps playing with its notification; off, it stops
-     * (which saves the position first). Either way no screen of this app is left behind.
+     * The explicit Exit (Settings). Ends everything: playback stops, the queue is cleared and forgotten,
+     * the notification goes, the service and the player are released, and the whole task is closed. No
+     * process killing; the app simply has nothing left running. Android HOME never comes here.
      */
     private fun exitApp() {
-        val playback = (application as HipoApp).playback
-        if (!PlaybackSettings.continueInBackground(this)) playback.stop()
+        PlaybackLog.ui("MainActivity", "explicit exit")
+        (application as HipoApp).playback.shutdown("settings exit")
+        finishAndRemoveTask()
+    }
+
+    /**
+     * Back twice on Home. It leaves the app the way Back always does and does not end playback unless
+     * the user's "keep playing" setting is off.
+     */
+    private fun leaveApp() {
+        PlaybackLog.ui("MainActivity", "leave by back")
+        if (!PlaybackSettings.continueInBackground(this)) (application as HipoApp).playback.shutdown("back exit")
         finishAffinity()
     }
 
@@ -151,6 +162,13 @@ class MainActivity : ComponentActivity() {
             (intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))
         val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         if (fromLauncher && !fromHistory) launches.intValue++
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Attach the mini-player to a session that may already be playing (started earlier, or by a media
+        // button). Idempotent: it never starts a second player.
+        (application as HipoApp).playback.connect()
     }
 
     override fun onResume() {

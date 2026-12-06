@@ -36,6 +36,7 @@ internal fun PlaylistsScreen(
     onOpenAuto: (String?) -> Unit,
     memory: FocusMemory,
     open: (List<Video>, Video) -> Unit,
+    preview: HoverPreview? = null,
     onPlayAll: (List<Video>, Boolean) -> Unit,
 ) {
     val byId = remember(all) { all.associateBy { it.id } }
@@ -91,7 +92,7 @@ internal fun PlaylistsScreen(
                     }
                 }
             }
-            Edit.NONE -> Grid(videos, "my-${custom.id}", memory, open)
+            Edit.NONE -> Grid(videos, "my-${custom.id}", memory, open, preview) { model.toggleFavorite(it.id) }
         }
     } else if (auto != null) {
         Heading("${auto.title} (${auto.videos.size})")
@@ -100,7 +101,7 @@ internal fun PlaylistsScreen(
             Chip("Shuffle") { onPlayAll(auto.videos, true) }
         }
         Spacer(Modifier.height(8.dp))
-        Grid(auto.videos, "list", memory, open)
+        Grid(auto.videos, "list", memory, open, preview) { model.toggleFavorite(it.id) }
     } else {
         var name by remember { mutableStateOf("") }
         LazyVerticalGrid(

@@ -134,7 +134,10 @@ fun HipoScreen(
     onGrant: () -> Unit,
     onAddFolder: () -> Unit,
     onGrantFiles: () -> Unit,
+    /** Settings > Exit: stops playback and closes everything. */
     onExit: () -> Unit,
+    /** Back twice on Home: leaves the app and follows the "keep playing" setting. Never the same as Exit. */
+    onLeave: () -> Unit,
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -171,24 +174,38 @@ fun HipoScreen(
         }
     }
 
-    // --- Hover preview: one player, released whenever the screen is not showing cards. ---
+    // --- Card previews: one coordinator and one reusable preview player for every grid and row. ---
     val manager = remember { (context.applicationContext as HipoApp).playback }
     val preview = remember {
-        HoverPreview(context.applicationContext, scope) {
-            HipoSettings.previewAutoplay.value && !manager.state.value.active
-        }
+        HoverPreview(
+            context.applicationContext,
+            mainShowsPicture = { manager.isPlayingVideoPicture() },
+            mainIsPlaying = { manager.state.value.playing },
+        )
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, preview) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) preview.stop() }
+        // Leaving the screen or the app ends the preview and frees its decoder. The playback session is not touched.
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) preview.shutdown("app stopped") }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
-            preview.stop()
+            preview.shutdown("screen disposed")
         }
     }
-    LaunchedEffect(selected, section, introDone, HipoSettings.previewAutoplay.value) {
-        if (selected != null || section != Section.HOME || !introDone || !HipoSettings.previewAutoplay.value) preview.stop()
+    LaunchedEffect(selected, introDone) {
+        if (selected != null || !introDone) preview.stop("popup or intro")
+    }
+    // A page change ends the preview of the card that was on the old page.
+    LaunchedEffect(section, playlist, customId) { preview.stop("page changed") }
+    // Turning previews off, or changing their sound, reaches a running clip at once.
+    LaunchedEffect(HipoSettings.previewAutoplay.value, HipoSettings.previewSound.value) { preview.onSettingsChanged() }
+
+    // Opening the player ends any preview first, so its audio and decoder are gone before the player starts.
+    val play: (List<Video>, Video, Boolean, StartMode) -> Unit = { list, video, shuffle, mode ->
+        preview.onOpen(video.id)
+        preview.stop("player opening")
+        onPlay(list, video, shuffle, mode)
     }
 
     // --- Hero banner ---
@@ -261,7 +278,7 @@ fun HipoScreen(
     val exitPolicy = remember { DoubleBackExit() }
     BackHandler(enabled = section == Section.HOME && playlist == null && customId == null) {
         if (exitPolicy.onBack(SystemClock.elapsedRealtime())) {
-            onExit()
+            onLeave()
         } else {
             Toast.makeText(context, "Press Back again to exit", Toast.LENGTH_SHORT).show()
         }
@@ -373,7 +390,7 @@ fun HipoScreen(
                         memory = memory,
                         preview = preview,
                         onFollow = { if (HipoSettings.heroBanner.value) hero.follow(it) },
-                        onHeroPlay = { video, mode -> onPlay(all, video, false, mode) },
+                        onHeroPlay = { video, mode -> play(all, video, false, mode) },
                         onFavorite = { model.toggleFavorite(it) },
                         open = open,
                         custom = playlists,
@@ -388,7 +405,7 @@ fun HipoScreen(
                             section = Section.PLAYLISTS
                         },
                     )
-                    Section.SEARCH -> SearchScreen(all, query, { query = it }, memory, open)
+                    Section.SEARCH -> SearchScreen(all, query, { query = it }, memory, open, preview) { model.toggleFavorite(it.id) }
                     Section.SETTINGS -> SettingsScreen(model, scanning, onAddFolder, onGrant, onExit)
                     Section.ABOUT -> AboutScreen(all)
                     Section.PLAYLISTS -> PlaylistsScreen(
@@ -402,9 +419,10 @@ fun HipoScreen(
                         onOpenAuto = { playlist = it },
                         memory = memory,
                         open = open,
+                        preview = preview,
                         onPlayAll = { list, shuffle ->
                             val first = if (shuffle) list.random() else list.first()
-                            onPlay(list, first, shuffle, StartMode.ASK)
+                            play(list, first, shuffle, StartMode.ASK)
                         },
                     )
                     Section.FILES -> FilesScreen(
@@ -412,7 +430,7 @@ fun HipoScreen(
                         resumeCount = resumeCount,
                         scanning = scanning,
                         onGrant = onGrantFiles,
-                        onPlay = { list, video -> onPlay(list, video, false, StartMode.ASK) },
+                        onPlay = { list, video -> play(list, video, false, StartMode.ASK) },
                     )
                     else -> {
                         val natural = section == Section.RECENT || section == Section.CONTINUE ||
@@ -476,7 +494,7 @@ fun HipoScreen(
                                 }
                             }
                         } else {
-                            Grid(shown, section.name, memory, open) { model.toggleFavorite(it.id) }
+                            Grid(shown, section.name, memory, open, preview) { model.toggleFavorite(it.id) }
                         }
                     }
                 }
@@ -570,7 +588,7 @@ fun HipoScreen(
                     onDismiss = close,
                     onPlay = { mode ->
                         close()
-                        onPlay(list, video, false, mode)
+                        play(list, video, false, mode)
                     },
                     onFavorite = { model.toggleFavorite(video.id) },
                     onSetInPlaylist = { id, included -> model.setInPlaylist(id, video.id, included) },
@@ -719,6 +737,7 @@ internal fun Grid(
     tag: String,
     memory: FocusMemory,
     open: (List<Video>, Video) -> Unit,
+    preview: HoverPreview? = null,
     onFavorite: ((Video) -> Unit)? = null,
 ) {
     if (videos.isEmpty()) {
@@ -732,7 +751,7 @@ internal fun Grid(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         items(videos, key = { it.id }) { v ->
-            VideoCard(v, Modifier.remembered(memory, "$tag/${v.id}"), onFavorite = onFavorite) { open(videos, v) }
+            VideoCard(v, Modifier.remembered(memory, "$tag/${v.id}"), preview = preview, onFavorite = onFavorite) { open(videos, v) }
         }
     }
 }
