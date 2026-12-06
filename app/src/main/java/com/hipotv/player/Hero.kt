@@ -194,13 +194,21 @@ internal fun HeroContent(
             ) { text ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(text.label, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                    // Long names must show in full: the type shrinks with the length and the title may use up to
+                    // four lines, so nothing is cut with "...". Short names keep the large size.
+                    val long = text.title.length
+                    val sizeSp = if (compact) {
+                        when { long > 90 -> 17; long > 60 -> 20; else -> 24 }
+                    } else {
+                        when { long > 90 -> 24; long > 60 -> 30; long > 40 -> 34; else -> 38 }
+                    }
                     Text(
                         text.title,
                         color = Color.White,
-                        fontSize = if (compact) 24.sp else 38.sp,
-                        lineHeight = if (compact) 28.sp else 44.sp,
+                        fontSize = sizeSp.sp,
+                        lineHeight = (sizeSp * 1.18f).sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (text.meta.isNotEmpty()) Text(text.meta, color = Muted, fontSize = 14.sp, maxLines = 1)

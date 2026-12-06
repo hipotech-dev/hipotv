@@ -315,6 +315,12 @@ class PlayerActivity : ComponentActivity() {
                 // Also guards the resume question: answering it for a request that was replaced does nothing.
                 if (!loadGate.isCurrent(ticket)) return
                 c.shuffleModeEnabled = intent.getBooleanExtra(EXTRA_SHUFFLE, false) || prefs.getBoolean("shuffle", false)
+                // Safety net: a picture needs a surface held by this view before the first frame is decoded. After an
+                // Exit the service is brand new, so make sure this view is bound to the current player first.
+                if (view.player == null) {
+                    PlaybackLog.ui("PlayerActivity", "begin without a bound player, attaching")
+                    manager.attach(view)
+                }
                 cmd("setMediaItems", "count=${items.size} index=$index from=$from")
                 c.setMediaItems(items, index, from)
                 cmd("prepare")
