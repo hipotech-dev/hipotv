@@ -102,3 +102,24 @@ internal class SurfaceOwner<T : Any> {
         return true
     }
 }
+
+/**
+ * One quiet re-bind of the picture surface per video, when it is playing with a picture expected and no frame has
+ * reached the view yet. It is the fast answer (about a second) to a surface that was handed over or created without
+ * the player drawing on it; the slower [RenderRecoveryPolicy] ladder stays behind it for everything else.
+ */
+internal class PictureKickPolicy {
+    private var kickedFor: String? = null
+
+    fun reset() {
+        kickedFor = null
+    }
+
+    /** True once per [mediaId]; false when a frame was drawn, no picture is expected, or it already ran. */
+    fun shouldKick(mediaId: String?, pictureExpected: Boolean, frameRenderedFor: String?): Boolean {
+        if (mediaId.isNullOrEmpty() || !pictureExpected || frameRenderedFor == mediaId) return false
+        if (kickedFor == mediaId) return false
+        kickedFor = mediaId
+        return true
+    }
+}

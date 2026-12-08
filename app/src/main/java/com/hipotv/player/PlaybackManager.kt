@@ -74,6 +74,7 @@ class PlaybackManager(private val app: Application) {
 
     /** Bounded, classified answers to a picture that does not appear. See [RenderRecoveryPolicy]. */
     private val renderRecovery = RenderRecoveryPolicy()
+    private val pictureKick = PictureKickPolicy()
 
     /** When the video renderer was switched off by [RenderStep.RESET_VIDEO_RENDERER]; it is always switched back on. */
     private var videoOffSince: Long? = null
@@ -97,7 +98,10 @@ class PlaybackManager(private val app: Application) {
      * there is exactly one ExoPlayer; this only decides which handle the view talks to.
      */
     private fun desiredPlayer(): Player? =
-        HipoPlaybackService.rendererPlayer() ?: controller?.takeIf { it.isConnected }
+        // Never the controller: a view bound through it sends its surface clear over IPC, and a late clear
+        // would blank the picture of the direct binding that replaced it. No service yet means nothing to draw;
+        // the connection callback binds the view as soon as the service exists.
+        HipoPlaybackService.rendererPlayer()
 
     /** Re-points the owning view if the player it should draw from changed (service restarted, controller replaced). */
     private fun ensureRendererBound() {
@@ -214,6 +218,9 @@ class PlaybackManager(private val app: Application) {
 
     /** Gives [view] the video surface. Any other view is detached first, so two views never compete. */
     fun attach(view: PlayerView) {
+        val want = desiredPlayer()
+        if (surface.current === view && want != null && view.player === want) return // already bound: nothing to redo
+        pictureKick.reset()
         val previous = surface.acquire(view)
         previous?.player = null
         // A new surface must show its own first frame; a frame drawn on the old one proves nothing about this one.
@@ -228,6 +235,30 @@ class PlaybackManager(private val app: Application) {
                 "bound=${view.player?.let { it::class.java.simpleName } ?: "none"} connected=${controller != null} " +
                 "media=${controller?.currentMediaItem?.mediaId} pos=${controller?.currentPosition}",
         )
+    }
+
+    /** Gives [view]'s player binding a clean start: let go, then bind again. The queue and position are untouched. */
+    private fun rebind(view: PlayerView, why: String) {
+        view.player = null
+        view.player = desiredPlayer()
+        HipoPlaybackService.renderedFrame.value = null
+        frameWatchdog.reset()
+        renderRecovery.onSurfaceChanged()
+        PlaybackLog.ui("surface", "rebind ($why)", "view=${System.identityHashCode(view)} bound=${view.player != null}")
+    }
+
+    /** The owner's real surface was just created (first show, a dialog or window change). Make sure the player draws on it. */
+    fun onSurfaceReady(view: PlayerView) {
+        if (surface.current !== view || desiredPlayer() == null) return
+        rebind(view, "surface created")
+    }
+
+    /** About a second after a video starts: if it plays with a picture expected and no frame came, rebind once. */
+    fun ensurePicture(view: PlayerView) {
+        if (surface.current !== view) return
+        val s = _state.value
+        val expected = s.playing && !s.buffering && s.hasVideoTrack && s.videoSelected
+        if (pictureKick.shouldKick(s.mediaId, expected, HipoPlaybackService.renderedFrame.value)) rebind(view, "no first frame")
     }
 
     /** Lets go of the surface, but only if [view] still owns it: a late detach must not blank a newer owner. */
@@ -488,6 +519,7 @@ class PlaybackManager(private val app: Application) {
         // The view lets go of the player before the service releases it.
         surface.current?.player = null
         renderRecovery.reset()
+        pictureKick.reset()
         videoOffSince = null
         HipoPlaybackService.shutdown(app)
         future?.let { MediaController.releaseFuture(it) }

@@ -22,6 +22,8 @@ import android.util.Rational
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
@@ -139,6 +141,13 @@ class PlayerActivity : ComponentActivity() {
             isFocusable = false
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
+        // The surface is created only once this view is on screen, which can be after the player was bound to it.
+        // Whenever a new surface appears, make sure the player draws on it.
+        (view.videoSurfaceView as? SurfaceView)?.holder?.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) = manager.onSurfaceReady(view)
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+            override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+        })
         addOnPictureInPictureModeChangedListener(pipListener)
         setContent { HipoTheme { Screen() } }
         askNotificationPermissionOnce()
@@ -203,6 +212,13 @@ class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         manager.attach(view)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Idempotent: does nothing when this view already owns the surface and is bound.
+        manager.attach(view)
+        view.postDelayed({ if (!isDestroyed) manager.ensurePicture(view) }, PICTURE_CHECK_MS)
     }
 
     private val listener = object : Player.Listener {
@@ -328,6 +344,7 @@ class PlayerActivity : ComponentActivity() {
                 c.play()
                 ready = true
                 controls = true
+                view.postDelayed({ if (!isDestroyed) manager.ensurePicture(view) }, PICTURE_CHECK_MS)
             }
             when {
                 mode == StartMode.BEGINNING || position <= 0 -> begin(0)
@@ -712,6 +729,7 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_ID = "id"
         private const val EXTRA_SHUFFLE = "shuffle"
         private const val EXTRA_START = "start"
+        private const val PICTURE_CHECK_MS = 1_500L
 
         // Held in memory: large playlists exceed the size limit of an Intent.
         private var queue: List<String> = emptyList()
