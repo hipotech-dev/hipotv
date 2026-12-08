@@ -97,7 +97,37 @@ class PlaybackManager(private val app: Application) {
      * handed over synchronously, see [HipoPlaybackService.rendererPlayer]), otherwise the controller. Either way
      * there is exactly one ExoPlayer; this only decides which handle the view talks to.
      */
-    private fun desiredPlayer(): Player? =
+    private fun desiredPlayer(): Player? = if (picturePendingUntil != null) null else rendererPlayerOrNull()
+
+    /**
+     * When a video is started fresh, the view is bound only once the player is already READY and playing (or after
+     * [HOLD_MAX_MS]). On the TV a decoder that is created with the full-screen surface already attached shows black
+     * while the sound plays, yet the same video shows correctly when the surface is handed to a decoder that is
+     * already running (expanding the mini-player, or Back to it). This makes a fresh start follow the working path.
+     */
+    private var picturePendingUntil: Long? = null
+
+    /** Called by the full-screen player just before it starts a new video: unbind now, bind when playing. */
+    fun holdPicture() {
+        picturePendingUntil = SystemClock.elapsedRealtime() + HOLD_MAX_MS
+        surface.current?.player = null
+        HipoPlaybackService.renderedFrame.value = null
+        frameWatchdog.reset()
+        PlaybackLog.ui("surface", "hold until playing")
+    }
+
+    private fun releasePictureIfReady(c: MediaController, now: Long) {
+        val until = picturePendingUntil ?: return
+        val playingNow = c.playbackState == Player.STATE_READY && c.isPlaying
+        if (!playingNow && now < until) return
+        picturePendingUntil = null
+        pictureKick.reset()
+        PlaybackLog.ui("surface", "release hold", "playing=$playingNow")
+        ensureRendererBound()
+        surface.current?.let { renderRecovery.onSurfaceChanged() }
+    }
+
+    private fun rendererPlayerOrNull(): Player? =
         // Never the controller: a view bound through it sends its surface clear over IPC, and a late clear
         // would blank the picture of the direct binding that replaced it. No service yet means nothing to draw;
         // the connection callback binds the view as soon as the service exists.
@@ -305,8 +335,9 @@ class PlaybackManager(private val app: Application) {
             if (_state.value.connection != _connection.value) _state.value = _state.value.copy(connection = _connection.value)
             return
         }
-        val base = PlaybackState.from(snapshot(c))
         val now = SystemClock.elapsedRealtime()
+        releasePictureIfReady(c, now)
+        val base = PlaybackState.from(snapshot(c))
         restoreVideoRenderer(c, base, now)
         val gaveUp = base.mediaId.isNotEmpty() && HipoPlaybackService.gaveUp.value == base.mediaId
         val stalled = watchdog.stalled(base.buffering, now) || gaveUp
@@ -520,6 +551,7 @@ class PlaybackManager(private val app: Application) {
         surface.current?.player = null
         renderRecovery.reset()
         pictureKick.reset()
+        picturePendingUntil = null
         videoOffSince = null
         HipoPlaybackService.shutdown(app)
         future?.let { MediaController.releaseFuture(it) }
@@ -546,6 +578,7 @@ class PlaybackManager(private val app: Application) {
     private companion object {
         const val TAG = "HipoPlayback"
         const val RENDERER_OFF_MAX_MS = 1_500L
+        const val HOLD_MAX_MS = 4_000L
         val RECOVERABLE = setOf(
             VideoPipelineState.NO_FRAME_WITH_SURFACE, VideoPipelineState.TRACK_NOT_SELECTED,
             VideoPipelineState.DECODER_INIT_FAILED, VideoPipelineState.DECODER_FAILED_AFTER_START,

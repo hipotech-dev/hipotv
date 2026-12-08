@@ -337,6 +337,8 @@ class PlayerActivity : ComponentActivity() {
                     PlaybackLog.ui("PlayerActivity", "begin without a bound player, attaching")
                     manager.attach(view)
                 }
+                // Start the decoder first, then give it the screen (see PlaybackManager.holdPicture).
+                manager.holdPicture()
                 cmd("setMediaItems", "count=${items.size} index=$index from=$from")
                 c.setMediaItems(items, index, from)
                 cmd("prepare")
