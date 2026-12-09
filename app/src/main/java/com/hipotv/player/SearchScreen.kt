@@ -82,7 +82,7 @@ internal fun SearchScreen(
                     }
                 }
                 Heading("Results (${results.size})")
-                Grid(results, "search", memory, openResult, preview, onFavorite)
+                Grid(results, "search", memory, openResult, preview, onFavorite, minCard = if (isCompact()) 120.dp else 150.dp, dense = true)
             }
         }
     }
@@ -99,28 +99,28 @@ internal fun SearchScreen(
             panel(Modifier.fillMaxSize())
         }
     } else {
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Column(Modifier.width(372.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(
-                    Modifier.fillMaxWidth().height(60.dp).background(Secondary, RoundedCornerShape(14.dp))
+                    Modifier.fillMaxWidth().height(48.dp).background(Secondary, RoundedCornerShape(14.dp))
                         .padding(horizontal = 18.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
                         query.ifEmpty { "Type to search" },
                         color = if (query.isEmpty()) Faint else Color.White,
-                        fontSize = 24.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 for (row in keyRows) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (ch in row) KeyButton(ch.toString(), Modifier.weight(1f)) { onQuery(query + ch.lowercaseChar()) }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     KeyButton("Space", Modifier.weight(2f)) { if (query.isNotEmpty() && !query.endsWith(' ')) onQuery("$query ") }
                     KeyButton("Delete", Modifier.weight(2f)) { onQuery(query.dropLast(1)) }
                     KeyButton("Clear", Modifier.weight(2f)) { onQuery("") }
@@ -134,9 +134,9 @@ internal fun SearchScreen(
 @Composable
 private fun KeyButton(label: String, modifier: Modifier, onClick: () -> Unit) {
     Box(
-        modifier.height(52.dp).tvClickable(scale = 1.08f, onClick = onClick),
+        modifier.height(40.dp).tvClickable(scale = 1.08f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, fontSize = if (label.length > 1) 15.sp else 20.sp, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(label, fontSize = if (label.length > 1) 12.sp else 16.sp, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }

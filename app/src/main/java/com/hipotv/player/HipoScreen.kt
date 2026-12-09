@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -756,19 +757,21 @@ internal fun Grid(
     open: (List<Video>, Video) -> Unit,
     preview: HoverPreview? = null,
     onFavorite: ((Video) -> Unit)? = null,
+    minCard: Dp? = null,
+    dense: Boolean = false,
 ) {
     if (videos.isEmpty()) {
         Text("Nothing here yet.", color = Muted, modifier = Modifier.padding(vertical = 24.dp))
         return
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(gridCardMin()),
+        columns = GridCells.Adaptive(minCard ?: gridCardMin()),
         contentPadding = PaddingValues(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (dense) 10.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (dense) 10.dp else 16.dp),
     ) {
         items(videos, key = { it.id }) { v ->
-            VideoCard(v, Modifier.remembered(memory, "$tag/${v.id}"), preview = preview, onFavorite = onFavorite) { open(videos, v) }
+            VideoCard(v, Modifier.remembered(memory, "$tag/${v.id}"), preview = preview, onFavorite = onFavorite, dense = dense) { open(videos, v) }
         }
     }
 }

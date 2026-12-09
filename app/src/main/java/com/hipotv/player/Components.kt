@@ -252,6 +252,8 @@ fun VideoCard(
     preview: HoverPreview? = null,
     onFocusVideo: ((Video) -> Unit)? = null,
     onFavorite: ((Video) -> Unit)? = null,
+    /** Smaller text and padding, for dense lists such as search results. */
+    dense: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -348,11 +350,11 @@ fun VideoCard(
             }
             Progress(video, Modifier.align(Alignment.BottomStart).fillMaxWidth())
         }
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(horizontal = if (dense) 8.dp else 10.dp, vertical = if (dense) 6.dp else 8.dp)) {
             Text(
                 video.name.substringBeforeLast('.'),
-                fontSize = 14.sp,
-                lineHeight = 18.sp,
+                fontSize = if (dense) 12.sp else 14.sp,
+                lineHeight = if (dense) 15.sp else 18.sp,
                 fontWeight = FontWeight.Medium,
                 color = Color.White,
                 minLines = 2,
@@ -366,7 +368,7 @@ fun VideoCard(
                 } else {
                     detail(video)
                 },
-                fontSize = 12.sp,
+                fontSize = if (dense) 10.sp else 12.sp,
                 color = if (focused) Muted else Faint,
                 maxLines = 1,
             )
