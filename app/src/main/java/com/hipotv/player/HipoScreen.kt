@@ -756,9 +756,9 @@ internal fun Grid(
     memory: FocusMemory,
     open: (List<Video>, Video) -> Unit,
     preview: HoverPreview? = null,
-    onFavorite: ((Video) -> Unit)? = null,
     minCard: Dp? = null,
     dense: Boolean = false,
+    onFavorite: ((Video) -> Unit)? = null,
 ) {
     if (videos.isEmpty()) {
         Text("Nothing here yet.", color = Muted, modifier = Modifier.padding(vertical = 24.dp))

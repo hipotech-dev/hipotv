@@ -82,7 +82,7 @@ internal fun SearchScreen(
                     }
                 }
                 Heading("Results (${results.size})")
-                Grid(results, "search", memory, openResult, preview, onFavorite, minCard = if (isCompact()) 120.dp else 150.dp, dense = true)
+                Grid(results, "search", memory, openResult, preview, minCard = if (isCompact()) 120.dp else 150.dp, dense = true, onFavorite = onFavorite)
             }
         }
     }
