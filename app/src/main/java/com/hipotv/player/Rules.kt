@@ -6,7 +6,7 @@ import java.security.MessageDigest
 /** Pure library rules, kept free of Android types so they can be unit tested. */
 object Rules {
     const val INTERNAL = "primary"
-    private const val WATCHED_FRACTION = 0.9
+    const val WATCHED_FRACTION = 0.9
 
     /**
      * Name-only check: true means "could be a video", never "is a video". Real verification is
@@ -23,20 +23,21 @@ object Rules {
      */
     fun likeEscape(text: String) = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-    fun isWatched(positionMs: Long, durationMs: Long) =
-        durationMs > 0 && positionMs >= durationMs * WATCHED_FRACTION
+    /** [fraction] is the share of the video that counts as watched; the user can change it in Settings. */
+    fun isWatched(positionMs: Long, durationMs: Long, fraction: Double = WATCHED_FRACTION) =
+        durationMs > 0 && positionMs >= durationMs * fraction
 
     /** Position to store: finished videos restart from the beginning. */
-    fun resumePosition(positionMs: Long, durationMs: Long) =
-        if (positionMs < 5_000 || isWatched(positionMs, durationMs)) 0L else positionMs
+    fun resumePosition(positionMs: Long, durationMs: Long, fraction: Double = WATCHED_FRACTION) =
+        if (positionMs < 5_000 || isWatched(positionMs, durationMs, fraction)) 0L else positionMs
 
     /** Progress worth storing, or null when the position should not overwrite what is saved. */
     data class ProgressUpdate(val position: Long, val watched: Boolean)
 
-    fun progressUpdate(positionMs: Long, totalMs: Long): ProgressUpdate? {
+    fun progressUpdate(positionMs: Long, totalMs: Long, fraction: Double = WATCHED_FRACTION): ProgressUpdate? {
         // Skipping past a video must not erase where the viewer had got to.
-        if (positionMs < 5_000 && !isWatched(positionMs, totalMs)) return null
-        return ProgressUpdate(resumePosition(positionMs, totalMs), isWatched(positionMs, totalMs))
+        if (positionMs < 5_000 && !isWatched(positionMs, totalMs, fraction)) return null
+        return ProgressUpdate(resumePosition(positionMs, totalMs, fraction), isWatched(positionMs, totalMs, fraction))
     }
 
     /** Target of a relative seek, kept inside the video. A duration of 0 or less means unknown. */

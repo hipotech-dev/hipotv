@@ -33,6 +33,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 
 /**
@@ -137,7 +138,8 @@ class HoverPreview(
         playingToken = token
         videoAspect = 16f / 9f
         applySound(p, withSound)
-        val startMs = Rules.previewClipStart(video.position, video.duration, CLIP_MS)
+        val clipMs = HipoSettings.previewLengthMs
+        val startMs = Rules.previewClipStart(video.position, video.duration, clipMs)
         p.setMediaItem(
             MediaItem.Builder()
                 .setMediaId(video.id)
@@ -145,12 +147,13 @@ class HoverPreview(
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(startMs)
-                        .setEndPositionMs(startMs + CLIP_MS)
+                        .setEndPositionMs(startMs + clipMs)
                         .build(),
                 )
                 .build(),
         )
-        p.repeatMode = Player.REPEAT_MODE_ALL
+        // The clip plays once and stops (see onPlaybackStateChanged); a preview never runs for ever.
+        p.repeatMode = Player.REPEAT_MODE_OFF
         p.playWhenReady = true
         p.prepare()
         PlaybackLog.command("preview", "prepare", "media=$videoId token=$token sound=$withSound")
@@ -180,7 +183,10 @@ class HoverPreview(
     }
 
     private fun createPlayer(): ExoPlayer {
+        // The same source rules as the main player (direct file path first, content resolver as the fallback), so a
+        // file that plays also previews, and one that needs the fallback is not previewed through the slow route.
         val p = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(PlaybackSources.dataSourceFactory(context)))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(2000, 6000, 500, 1000).build())
             // false: a preview must never pause or duck what the viewer is already listening to.
             .setAudioAttributes(
@@ -208,6 +214,11 @@ class HoverPreview(
             override fun onPlayerError(error: PlaybackException) {
                 if (current()) coordinator.onError(playingToken, error.errorCodeName)
             }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                // The clip reached its end: stop and free the decoder. The card goes back to its still picture.
+                if (state == Player.STATE_ENDED && current()) coordinator.stop("clip finished")
+            }
         })
         PlaybackLog.ui("preview", "player created")
         return p
@@ -223,9 +234,6 @@ class HoverPreview(
     }
 
     companion object {
-        /** Length of the looping clip. */
-        const val CLIP_MS = 12_000L
-
         /** Player-level volume for preview sound, when it is on. */
         const val PREVIEW_VOLUME = 0.5f
 
