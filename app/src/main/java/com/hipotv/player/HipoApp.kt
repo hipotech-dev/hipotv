@@ -21,6 +21,7 @@ class HipoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         HipoSettings.init(this)
+        AppLog.debugProvider = { BuildConfig.DEBUG || HipoSettings.debugLogging.value }
         scope.launch {
             ThumbnailStore.adoptLegacy(this@HipoApp)
             ThumbnailStore.trim(this@HipoApp)
