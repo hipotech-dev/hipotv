@@ -52,7 +52,8 @@ object PlaybackLog {
 
     private fun androidLog(line: String) {
         try {
-            android.util.Log.i(TAG, line)
+            // Release builds never print where a file is or what it is called (see LogRedactor).
+            android.util.Log.i(TAG, if (AppLog.debug) line else LogRedactor.redact(line))
         } catch (_: Throwable) {
             // Plain JVM unit tests have no logcat.
         }

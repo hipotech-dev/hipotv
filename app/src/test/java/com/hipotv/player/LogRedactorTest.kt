@@ -1,0 +1,50 @@
+package com.hipotv.player
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LogRedactorTest {
+    private fun clean(s: String) = LogRedactor.redact(s)
+
+    @Test fun contentAndFileAddressesAreRemoved() {
+        val out = clean("source content resolver uri=content://media/external/video/media/42")
+        assertFalse(out.contains("media/external"))
+        assertTrue(out.startsWith("source content resolver uri=<"))
+        assertFalse(clean("x file:///storage/1234-ABCD/Movies/My Film.mp4").contains("Movies"))
+    }
+
+    @Test fun libraryIdsWithSpacesAreRemovedUpToTheNextField() {
+        val out = clean("firstFrame media=primary|Movies/My Private Film.mp4 pos=1200")
+        assertFalse(out.contains("Private"))
+        assertFalse(out.contains("Movies"))
+        assertTrue(out.endsWith(" pos=1200"))
+    }
+
+    @Test fun storagePathsAndDocumentIdsAreRemoved() {
+        assertFalse(clean("direct path=/storage/1234-ABCD/Movies/a.mkv").contains("Movies"))
+        assertFalse(clean("Skipping unreadable folder 1234-ABCD:Movies/Secret").contains("Secret"))
+        assertFalse(clean("folder primary:DCIM/Camera").contains("DCIM"))
+    }
+
+    @Test fun theSameInputGivesTheSameCode() {
+        val a = clean("media=primary|a/b.mp4")
+        val b = clean("media=primary|a/b.mp4")
+        assertEquals(a, b)
+        assertFalse(a == clean("media=primary|a/c.mp4"))
+    }
+
+    @Test fun ordinaryTextIsKept() {
+        val s = "state READY pos=1500 decoder=c2.qti.avc.decoder 1920x1080"
+        assertEquals(s, clean(s))
+    }
+
+    @Test fun releaseFormatKeepsTheErrorKindAndHidesItsPath() {
+        val e = java.io.FileNotFoundException("/storage/1234-ABCD/Movies/x.mp4: open failed")
+        val out = AppLog.format("Cannot read metadata", e, debug = false)
+        assertTrue(out.contains("FileNotFoundException"))
+        assertFalse(out.contains("Movies"))
+        assertEquals("Cannot read metadata", AppLog.format("Cannot read metadata", e, debug = true))
+    }
+}

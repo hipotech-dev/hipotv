@@ -69,9 +69,17 @@ object HipoSettings {
     val previewSound = BoolPref("preview_sound", false)
     /** How long focus must rest on a card before its preview starts. */
     val previewDelay = IntPref("preview_delay", 1)
+    /** How long a preview clip is. It plays once and stops; it never loops. */
+    val previewLength = IntPref("preview_length", 1)
+
+    /** How much of a video must be played before it counts as watched (index into [watchedSteps]). */
+    val watchedThreshold = IntPref("watched_threshold", 1)
 
     /** Ask before the Exit action in Settings closes the app and stops playback. */
     val confirmExit = BoolPref("confirm_exit", true)
+
+    /** Prints full detail, including file names and paths, to logcat. Off by default; for troubleshooting on this device. */
+    val debugLogging = BoolPref("debug_logging", false)
 
     // Sounds
     val startupSound = BoolPref("startup_sound", true)
@@ -97,6 +105,12 @@ object HipoSettings {
     /** Choices for the preview focus delay, in milliseconds. */
     val previewDelaySteps = listOf(250L, 500L, 800L, 1200L)
 
+    /** Choices for the preview clip length, in milliseconds. */
+    val previewLengthSteps = listOf(6_000L, 12_000L, 20_000L)
+
+    /** Choices for the watched threshold, as a share of the video. Index 1 (90 %) is the long-standing behaviour. */
+    val watchedSteps = listOf(0.8, 0.9, 0.95)
+
     /** Seconds the sidebar waits before folding away once focus leaves it. */
     val delaySteps = listOf(1, 2, 3, 5)
 
@@ -109,10 +123,12 @@ object HipoSettings {
         prefs = p
         listOf(
             compactCards, heroBanner, sidebarAutoHide, sidebarPinned, sidebarAnimation, previewAutoplay,
-            previewSound, confirmExit, startupSound, startupAnimation, interfaceTransitions, reducedMotion, autoScan,
+            previewSound, confirmExit, debugLogging, startupSound, startupAnimation, interfaceTransitions, reducedMotion, autoScan,
             updateAutoCheck,
         ).forEach { it.load(p) }
-        listOf(accent, sidebarDelay, defaultStart, volumeStep, previewDelay, updateRemind).forEach { it.load(p) }
+        listOf(
+            accent, sidebarDelay, defaultStart, volumeStep, previewDelay, previewLength, watchedThreshold, updateRemind,
+        ).forEach { it.load(p) }
     }
 
     fun toggle(pref: BoolPref) = pref.write(prefs, !pref.value)
@@ -129,6 +145,10 @@ object HipoSettings {
     val volume: Float get() = volumeSteps[volumeStep.value.coerceIn(0, volumeSteps.lastIndex)] / 100f
 
     val previewDelayMs: Long get() = previewDelaySteps[previewDelay.value.coerceIn(0, previewDelaySteps.lastIndex)]
+
+    val watchedFraction: Double get() = watchedSteps[watchedThreshold.value.coerceIn(0, watchedSteps.lastIndex)]
+
+    val previewLengthMs: Long get() = previewLengthSteps[previewLength.value.coerceIn(0, previewLengthSteps.lastIndex)]
 
     val collapseDelayMs: Long get() = delaySteps[sidebarDelay.value.coerceIn(0, delaySteps.lastIndex)] * 1000L
 
