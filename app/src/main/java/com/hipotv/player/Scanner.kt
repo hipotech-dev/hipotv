@@ -61,7 +61,7 @@ class Scanner(
                 val volume = root.substringBefore(':').lowercase()
                 sources += ScanSource("folder on ${label(volume)}", setOf(volume)) { treeEntries(grant.uri, root, volume, config) }
             } catch (e: Exception) {
-                Log.w(TAG, "Ignoring unusable grant ${grant.uri}", e)
+                AppLog.w(TAG, "Ignoring unusable grant ${grant.uri}", e)
             }
         }
         return sources
@@ -161,7 +161,7 @@ class Scanner(
             } catch (e: Exception) {
                 if (dirId == rootId) throw e
                 listChildren(tree, rootId) // throws if the whole drive is gone
-                Log.w(TAG, "Skipping unreadable folder $dirId", e)
+                AppLog.w(TAG, "Skipping unreadable folder $dirId", e)
                 continue
             }
             val siblings = children.map { it.name.lowercase() }.toSet()
