@@ -346,10 +346,11 @@ class HipoPlaybackService : MediaSessionService() {
     }
 
     private fun save(id: String, position: Long, duration: Long) {
+        val watchedFraction = HipoSettings.watchedFraction
         app.scope.launch {
             val dao = app.db.videos()
             val total = if (duration > 0) duration else dao.get(id)?.duration ?: 0
-            val update = Rules.progressUpdate(position, total) ?: return@launch
+            val update = Rules.progressUpdate(position, total, watchedFraction) ?: return@launch
             dao.saveProgress(id, update.position, update.watched, System.currentTimeMillis())
         }
     }

@@ -132,6 +132,16 @@ internal fun SettingsScreen(
             }
         }
         item {
+            SettingRow("Watched after", "How much of a video must play before it is marked watched", "${(s.watchedFraction * 100).toInt()} %") {
+                s.cycle(s.watchedThreshold, s.watchedSteps.size)
+            }
+        }
+        item {
+            SettingRow("Preview length", "How long a preview clip plays before it stops", "${s.previewLengthMs / 1000} s") {
+                s.cycle(s.previewLength, s.previewLengthSteps.size)
+            }
+        }
+        item {
             SettingRow("Keep playing after leaving the player", "Continue in the mini-player or background", onOff(background), on = background) {
                 background = !background
                 PlaybackSettings.setContinueInBackground(context, background)
@@ -238,6 +248,11 @@ internal fun SettingsScreen(
         item {
             SettingRow("Confirm before exit", "Ask before Exit HipoTV closes the app", onOff(s.confirmExit.value), on = s.confirmExit.value) {
                 s.toggle(s.confirmExit)
+            }
+        }
+        item {
+            SettingRow("Debug logging", "Adds file names and paths to the system log. Leave off unless troubleshooting", onOff(s.debugLogging.value), on = s.debugLogging.value) {
+                s.toggle(s.debugLogging)
             }
         }
         item {
