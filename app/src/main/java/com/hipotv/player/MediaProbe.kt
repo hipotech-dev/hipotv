@@ -8,7 +8,8 @@ import android.net.Uri
 import java.io.IOException
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -22,8 +23,14 @@ class AndroidMediaVerifier(
     private val timeoutMs: Long = 8_000,
 ) : MediaVerifier {
 
-    // Daemon threads, grown on demand: a probe stuck on a failing USB read cannot starve the scan.
-    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "hipo-probe").apply { isDaemon = true } }
+    // A native extractor stuck on a failing USB read cannot be interrupted, so its thread stays blocked. The pool is
+    // bounded (the scan runs three probes at once, plus one spare) and the breaker below stops sending work to a
+    // volume that keeps timing out, so blocked threads cannot pile up without limit.
+    private val pool = ThreadPoolExecutor(
+        POOL_SIZE, POOL_SIZE, 30, TimeUnit.SECONDS, LinkedBlockingQueue(),
+    ) { r -> Thread(r, "hipo-probe").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+
+    private val breaker = ProbeBreaker()
 
     override suspend fun verify(entry: ScanEntry): Verdict {
         val uri = Uri.parse(entry.uri)
@@ -31,7 +38,7 @@ class AndroidMediaVerifier(
         val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: entry.mime
         return when (val pre = MediaFileValidator.precheck(entry.name, mime, header)) {
             is Precheck.Reject -> Verdict(Validation.NOT_VIDEO, mime.orEmpty())
-            is Precheck.Probe -> MediaFileValidator.verdict(pre, mime, probe(uri))
+            is Precheck.Probe -> MediaFileValidator.verdict(pre, mime, probe(uri, entry.volume))
         }
     }
 
@@ -55,12 +62,16 @@ class AndroidMediaVerifier(
         null
     }
 
-    private fun probe(uri: Uri): ProbeData? {
+    private fun probe(uri: Uri, volume: String): ProbeData? {
+        // This volume keeps timing out: do not queue more work behind blocked threads. The file reads as
+        // UNREADABLE for now, which the scan keeps as "retry later" and never hides a video that verified before.
+        if (!breaker.allow(volume)) return null
         val task = pool.submit(Callable { inspect(uri) })
         return try {
-            task.get(timeoutMs, TimeUnit.MILLISECONDS)
+            task.get(timeoutMs, TimeUnit.MILLISECONDS).also { breaker.succeeded(volume) }
         } catch (e: TimeoutException) {
             task.cancel(true)
+            breaker.timedOut(volume)
             null
         } catch (e: ExecutionException) {
             null
@@ -110,5 +121,42 @@ class AndroidMediaVerifier(
         MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format) != null
     } catch (e: Exception) {
         true
+    }
+
+    private companion object {
+        const val POOL_SIZE = 4
+    }
+}
+
+/**
+ * Stops probing a volume after repeated timeouts, for a cooldown. Without it a drive that hangs every read would
+ * make each remaining file wait the full timeout and leave a blocked thread behind. After the cooldown one more
+ * timeout closes it again at once. Free of Android types so it can be unit tested.
+ */
+class ProbeBreaker(
+    private val threshold: Int = 5,
+    private val cooldownMs: Long = 60_000,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private class State { var strikes = 0; var openUntil = 0L }
+
+    private val states = HashMap<String, State>()
+
+    @Synchronized fun allow(volume: String): Boolean {
+        val s = states[volume] ?: return true
+        return clock() >= s.openUntil
+    }
+
+    @Synchronized fun timedOut(volume: String) {
+        val s = states.getOrPut(volume) { State() }
+        s.strikes++
+        if (s.strikes >= threshold) {
+            s.openUntil = clock() + cooldownMs
+            s.strikes = threshold - 1
+        }
+    }
+
+    @Synchronized fun succeeded(volume: String) {
+        states.remove(volume)
     }
 }
