@@ -293,7 +293,7 @@ class RoomLibrarySink(private val dao: VideoDao) : LibrarySink {
 }
 
 /** Version 2 adds custom playlists. Existing videos, history and favorites are untouched. */
-private val MIGRATION_1_2 = object : Migration(1, 2) {
+internal val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `playlists` " +
@@ -322,7 +322,7 @@ internal val MIGRATION_2_3_SQL = listOf(
     "ALTER TABLE `videos` ADD COLUMN `modifiedAt` INTEGER NOT NULL DEFAULT 0",
 )
 
-private val MIGRATION_2_3 = object : Migration(2, 3) {
+internal val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         MIGRATION_2_3_SQL.forEach { db.execSQL(it) }
     }
@@ -336,7 +336,7 @@ internal val MIGRATION_3_4_SQL = listOf(
     "CREATE INDEX IF NOT EXISTS `index_playlist_videos_videoId` ON `playlist_videos` (`videoId`)",
 )
 
-private val MIGRATION_3_4 = object : Migration(3, 4) {
+internal val MIGRATION_3_4 = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
         MIGRATION_3_4_SQL.forEach { db.execSQL(it) }
     }
@@ -353,16 +353,20 @@ internal val MIGRATION_4_5_SQL = listOf(
     "CREATE TABLE IF NOT EXISTS `queue_entries` (`slot` INTEGER NOT NULL, `videoId` TEXT NOT NULL, PRIMARY KEY(`slot`))",
 )
 
-private val MIGRATION_4_5 = object : Migration(4, 5) {
+internal val MIGRATION_4_5 = object : Migration(4, 5) {
     override fun migrate(db: SupportSQLiteDatabase) {
         MIGRATION_4_5_SQL.forEach { db.execSQL(it) }
     }
 }
 
+/** Every supported upgrade step, in one place so the app and the migration tests use the same list. */
+internal val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+
+/** The schema of every version is exported to app/schemas (see the ksp block in app/build.gradle.kts). */
 @Database(
     entities = [Video::class, Playlist::class, PlaylistVideo::class, PlaybackStateRow::class, QueueEntry::class],
     version = 5,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun videos(): VideoDao
@@ -371,7 +375,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context) =
             Room.databaseBuilder(context, AppDatabase::class.java, "hipotv.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(*ALL_MIGRATIONS)
                 .build()
     }
 }
