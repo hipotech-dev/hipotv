@@ -93,7 +93,7 @@ class HipoPlaybackService : MediaSessionService() {
         PlaybackPriority.videoPlaying = player.isPlaying && player.videoFormat != null
         if (state == Player.STATE_READY) {
             recovery.onHealthy()
-            if (gaveUp.value != null) gaveUp.value = null
+            if (PlaybackStateHub.gaveUp.value != null) PlaybackStateHub.gaveUp.value = null
         }
         val step = recovery.check(
             id = player.currentMediaItem?.mediaId,
@@ -121,7 +121,7 @@ class HipoPlaybackService : MediaSessionService() {
                 item.localConfiguration?.uri?.toString()?.let { PlaybackSources.toggle(it) }
                 reopen(index, 0)
             }
-            RecoveryStep.GIVE_UP -> gaveUp.value = id
+            RecoveryStep.GIVE_UP -> PlaybackStateHub.gaveUp.value = id
         }
     }
 
@@ -201,7 +201,7 @@ class HipoPlaybackService : MediaSessionService() {
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(watchTick)
         PlaybackPriority.reset()
-        gaveUp.value = null
+        PlaybackStateHub.gaveUp.value = null
         player.pause()
         player.stop()
         player.clearMediaItems()
@@ -212,13 +212,13 @@ class HipoPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         PlaybackLog.player("service destroyed", "exiting=$exiting")
         // Views drawing on this player must let go of it before it is released.
-        onRendererReleasing?.invoke()
+        PlaybackStateHub.onRendererReleasing?.invoke()
         if (instance === this) instance = null
         if (!exiting) saveCurrent()
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(watchTick)
         PlaybackPriority.reset()
-        gaveUp.value = null
+        PlaybackStateHub.gaveUp.value = null
         // Lets writes already queued finish; none can be added after this.
         queueWriter.shutdown()
         player.removeAnalyticsListener(diagnostics)
@@ -294,14 +294,14 @@ class HipoPlaybackService : MediaSessionService() {
         // The picture reached a surface. The controller side cannot see this event, so it is shared by media id.
         override fun onRenderedFirstFrame() {
             // A frame after a decoder error means the decoder recovered by itself (decoder fallback): the error is over.
-            codecError.value = null
-            renderedFrame.value = player.currentMediaItem?.mediaId
+            PlaybackStateHub.codecError.value = null
+            PlaybackStateHub.renderedFrame.value = player.currentMediaItem?.mediaId
             PlaybackLog.player("firstFrame", "media=${player.currentMediaItem?.mediaId}")
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            renderedFrame.value = null
-            codecError.value = null
+            PlaybackStateHub.renderedFrame.value = null
+            PlaybackStateHub.codecError.value = null
             PlaybackLog.player("mediaItem", "${mediaItem?.mediaId} reason=${transitionReason(reason)}")
         }
 
@@ -339,7 +339,7 @@ class HipoPlaybackService : MediaSessionService() {
             if (state == Player.STATE_ENDED) saveCurrent()
             if (state == Player.STATE_READY) {
                 recovery.onHealthy()
-                if (gaveUp.value != null) gaveUp.value = null
+                if (PlaybackStateHub.gaveUp.value != null) PlaybackStateHub.gaveUp.value = null
             }
             PlaybackPriority.report(player.playWhenReady && state == Player.STATE_BUFFERING, SystemClock.elapsedRealtime())
         }
@@ -437,14 +437,14 @@ class HipoPlaybackService : MediaSessionService() {
             initializedTimestampMs: Long,
             initializationDurationMs: Long,
         ) {
-            lastDecoder = decoderName
+            PlaybackStateHub.lastDecoder = decoderName
             PlaybackLog.player("videoDecoder", "$decoderName init=${initializationDurationMs}ms media=${player.currentMediaItem?.mediaId}")
         }
 
         override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
             val id = player.currentMediaItem?.mediaId
-            codecError.value = CodecError(id, afterFirstFrame = renderedFrame.value == id && id != null, System.currentTimeMillis())
-            PlaybackLog.player("videoCodecError", "media=$id afterFirstFrame=${codecError.value?.afterFirstFrame} ${videoCodecError::class.java.simpleName}: ${videoCodecError.message}")
+            PlaybackStateHub.codecError.value = PlaybackStateHub.CodecError(id, afterFirstFrame = PlaybackStateHub.renderedFrame.value == id && id != null, System.currentTimeMillis())
+            PlaybackLog.player("videoCodecError", "media=$id afterFirstFrame=${PlaybackStateHub.codecError.value?.afterFirstFrame} ${videoCodecError::class.java.simpleName}: ${videoCodecError.message}")
         }
 
         override fun onVideoInputFormatChanged(
@@ -492,26 +492,6 @@ class HipoPlaybackService : MediaSessionService() {
         internal const val PREFS = "player"
         internal const val EXTRA_HAS_PICTURE = "hasPicture"
         /**
-         * The media id whose first video frame was drawn, or null. The service and the UI share one process, so a
-         * plain flow carries it; [PlaybackManager] compares it with what is playing to find a missing picture.
-         */
-        internal val renderedFrame = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-
-        /** A video decoder error: which media, and whether a frame had already been drawn (a different failure). */
-        internal data class CodecError(val mediaId: String?, val afterFirstFrame: Boolean, val atMs: Long)
-
-        internal val codecError = kotlinx.coroutines.flow.MutableStateFlow<CodecError?>(null)
-
-        /** The video decoder that was last initialised, for diagnostics. */
-        @Volatile internal var lastDecoder: String = ""
-
-        /**
-         * Set by the one PlaybackManager. Called on the main thread just before the player is released, so a view
-         * that draws on it lets go first.
-         */
-        @Volatile internal var onRendererReleasing: (() -> Unit)? = null
-
-        /**
          * The playback session's own player, for the one view that draws the picture. The service and the UI share a
          * process, so the view can be bound to it directly: the surface is then handed over synchronously, and ExoPlayer
          * guarantees its renderers have let go of a surface before the view's surface is destroyed. Through the
@@ -520,16 +500,13 @@ class HipoPlaybackService : MediaSessionService() {
          */
         internal fun rendererPlayer(): Player? = instance?.player
 
-        /** The media id that every recovery step failed for, or null. The screens turn it into "Still loading, press play". */
-        internal val gaveUp = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-
         /** Playback errors in the IO range (2000 to 2999): the source could not be read. */
         private val IO_ERROR_RANGE = 2000..2999
         private const val WATCH_INTERVAL_MS = 1_000L
 
         /** The user pressed Play to retry: the ladder starts again from its first step. */
         internal fun userRetry() {
-            gaveUp.value = null
+            PlaybackStateHub.gaveUp.value = null
             instance?.recovery?.reset()
         }
 
