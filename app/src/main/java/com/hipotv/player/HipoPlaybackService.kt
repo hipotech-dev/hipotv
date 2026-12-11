@@ -240,8 +240,9 @@ class HipoPlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            if (!controller.isTrusted) {
-                PlaybackLog.command("session", "connect rejected", "package=${controller.packageName}")
+            // This app's own screens (same user id) must always connect; the system decides about everyone else.
+            if (!SessionTrustPolicy.allow(controller.uid, android.os.Process.myUid(), controller.isTrusted)) {
+                PlaybackLog.command("session", "connect rejected", "package=${controller.packageName} uid=${controller.uid}")
                 return MediaSession.ConnectionResult.reject()
             }
             return super.onConnect(session, controller)
