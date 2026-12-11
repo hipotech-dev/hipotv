@@ -305,7 +305,12 @@ class PlayerActivity : ComponentActivity() {
                 return@launch finish()
             }
             // A queue can hold thousands of videos; building their items is not work for the main thread.
-            val items = withContext(Dispatchers.Default) { candidates.map(HipoPlaybackService::mediaItem) }
+            // Subtitle files next to the videos around the starting one are found here too: it lists folders.
+            val items = withContext(Dispatchers.IO) {
+                SidecarSubtitles.attach(
+                    applicationContext, candidates, index, candidates.map(HipoPlaybackService::mediaItem),
+                )
+            }
             // A thumbnail frame being decoded holds a hardware decoder and the drive. Let it finish (at most 2.5 s)
             // before the player asks for the same things.
             kotlinx.coroutines.withTimeoutOrNull(2_500) { ThumbnailStore.awaitIdle() }
