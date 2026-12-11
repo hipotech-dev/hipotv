@@ -4,7 +4,6 @@ import android.app.Application
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.text.format.Formatter
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -186,10 +185,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: FileCancelled) {
                 report("Cancelled. Items finished before that were kept.")
             } catch (e: IOException) {
-                Log.w("HipoTV", "File operation failed", e)
+                AppLog.w("HipoTV", "File operation failed", e)
                 report("Failed: ${e.message}")
             } catch (e: SecurityException) {
-                Log.w("HipoTV", "File operation not allowed", e)
+                AppLog.w("HipoTV", "File operation not allowed", e)
                 report("Android does not allow changes here.")
             } finally {
                 progress.value = null
