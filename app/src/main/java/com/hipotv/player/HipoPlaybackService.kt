@@ -500,6 +500,18 @@ class HipoPlaybackService : MediaSessionService() {
          */
         internal fun rendererPlayer(): Player? = instance?.player
 
+        // The shared playback facts live in [PlaybackStateHub]. These forward to it so the readers that still say
+        // HipoPlaybackService.x (PlaybackManager, Diagnostics) keep working until they are moved over.
+        internal val renderedFrame get() = PlaybackStateHub.renderedFrame
+        internal val codecError get() = PlaybackStateHub.codecError
+        internal val gaveUp get() = PlaybackStateHub.gaveUp
+        internal var lastDecoder: String
+            get() = PlaybackStateHub.lastDecoder
+            set(value) { PlaybackStateHub.lastDecoder = value }
+        internal var onRendererReleasing: (() -> Unit)?
+            get() = PlaybackStateHub.onRendererReleasing
+            set(value) { PlaybackStateHub.onRendererReleasing = value }
+
         /** Playback errors in the IO range (2000 to 2999): the source could not be read. */
         private val IO_ERROR_RANGE = 2000..2999
         private const val WATCH_INTERVAL_MS = 1_000L
