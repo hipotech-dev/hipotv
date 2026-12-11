@@ -5,7 +5,6 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.text.format.DateFormat
 import android.text.format.Formatter
-import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,7 +61,7 @@ private fun readInfo(context: Context, uri: Uri): MediaInfo {
             duration = read(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0,
         )
     } catch (e: Exception) {
-        Log.w("HipoTV", "Cannot read metadata", e)
+        AppLog.w("HipoTV", "Cannot read metadata", e)
     } finally {
         retriever.release()
     }
