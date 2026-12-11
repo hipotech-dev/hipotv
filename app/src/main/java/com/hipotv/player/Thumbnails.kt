@@ -157,10 +157,10 @@ object ThumbnailStore {
             part.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 82, it) }
             return if (part.renameTo(target)) target else null
         } catch (e: IOException) {
-            Log.w("HipoTV", "Cannot save thumbnail for ${video.name}", e)
+            AppLog.w("HipoTV", "Cannot save thumbnail for ${LogRedactor.code(video.id)}", e)
             return null
         } catch (e: RuntimeException) {
-            Log.w("HipoTV", "Cannot read a frame of ${video.name}", e)
+            AppLog.w("HipoTV", "Cannot read a frame of ${LogRedactor.code(video.id)}", e)
             return null
         } finally {
             // Free the bitmaps on every path, including a failed write; they can be several megabytes each on a TV box.

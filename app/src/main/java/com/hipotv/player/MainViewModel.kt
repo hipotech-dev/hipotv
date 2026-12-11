@@ -64,7 +64,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 cancelled = true
                 throw e
             } catch (e: Exception) {
-                Log.e("HipoTV", "Scan failed", e)
+                AppLog.e("HipoTV", "Scan failed", e)
                 message.value = "Scan could not finish. Check the storage and try again."
                 scanning.value = false
             } finally {
@@ -122,10 +122,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SecurityException) {
-                Log.w("HipoTV", "File change not allowed", e)
+                AppLog.w("HipoTV", "File change not allowed", e)
                 "Not allowed. Choose Add folder for this location again, then retry."
             } catch (e: Exception) {
-                Log.w("HipoTV", "File change failed", e)
+                AppLog.w("HipoTV", "File change failed", e)
                 "File operation failed: ${e.message}"
             }
         }
