@@ -226,12 +226,11 @@ class PlayerActivity : ComponentActivity() {
         override fun onPlayerError(error: PlaybackException) {
             controls = true
             val current = videos.getOrNull(player.currentMediaItemIndex)
-            val message = when {
-                current?.status() == Validation.UNSUPPORTED_CODEC ->
-                    "This is a video, but this device cannot decode its format."
-                else -> "Cannot play this video. The file may be damaged or unavailable " +
-                    "(${error.errorCodeName})."
-            }
+            val failure = PlaybackFailure.classify(
+                error.errorCode,
+                knownUnsupportedCodec = current?.status() == Validation.UNSUPPORTED_CODEC,
+            )
+            val message = failure.message(error.errorCodeName)
             Toast.makeText(this@PlayerActivity, message, Toast.LENGTH_LONG).show()
         }
 
