@@ -231,6 +231,22 @@ class HipoPlaybackService : MediaSessionService() {
     }
 
     private val callback = object : MediaSession.Callback {
+        /**
+         * The service is exported so the system (media keys, the notification, Assistant) can control playback, but an
+         * arbitrary installed app must not be able to start, stop or read the queue. Trusted controllers are this app,
+         * the system, and apps the user enabled as notification listeners; everything else is turned away.
+         */
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            if (!controller.isTrusted) {
+                PlaybackLog.command("session", "connect rejected", "package=${controller.packageName}")
+                return MediaSession.ConnectionResult.reject()
+            }
+            return super.onConnect(session, controller)
+        }
+
         /** A media button press with nothing loaded rebuilds the last queue from storage. */
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
