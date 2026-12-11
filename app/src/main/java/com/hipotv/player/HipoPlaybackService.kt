@@ -260,7 +260,9 @@ class HipoPlaybackService : MediaSessionService() {
                     val videos = saved.ids.mapNotNull { byId[it] }.filter { it.available && it.status().usable }
                     val start = videos.indexOfFirst { it.id == saved.ids[saved.index] }
                     if (start < 0) throw IllegalStateException("Saved video is gone")
-                    result.set(MediaSession.MediaItemsWithStartPosition(videos.map(::mediaItem), start, saved.positionMs))
+                    // The scope runs on Dispatchers.IO, so listing the folders for subtitle files is fine here.
+                    val items = SidecarSubtitles.attach(this@HipoPlaybackService.applicationContext, videos, start, videos.map(::mediaItem))
+                    result.set(MediaSession.MediaItemsWithStartPosition(items, start, saved.positionMs))
                 } catch (e: Exception) {
                     result.setException(e)
                 }
