@@ -57,6 +57,8 @@ internal fun SettingsScreen(
     var confirming by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(false) }
     if (showLog) PlaybackLogDialog { showLog = false }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    if (showDiagnostics) DiagnosticsDialog(remember { diagnosticsReport(model) }) { showDiagnostics = false }
     val s = HipoSettings
     val updates = remember { (context.applicationContext as HipoApp).updates }
     val updateState by updates.state.collectAsStateWithLifecycle()
@@ -242,6 +244,9 @@ internal fun SettingsScreen(
         item { Group("DIAGNOSTICS") }
         item {
             SettingRow("Playback log", "The last playback events. Photograph it if playback misbehaves", "") { showLog = true }
+        }
+        item {
+            SettingRow("Diagnostics report", "Version, last scan and recent playback events, with no file names. Can be shared", "") { showDiagnostics = true }
         }
 
         item { Group("APPLICATION") }
