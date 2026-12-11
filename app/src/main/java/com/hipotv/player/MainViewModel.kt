@@ -1,15 +1,25 @@
 package com.hipotv.player
 
 import android.app.Application
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
@@ -43,6 +53,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
 
     private val requests = ScanCoalescer()
+
+    /** Notifications from the system media index. Many arrive together when a drive is plugged in or files are copied. */
+    private val mediaChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = onChange(selfChange, null)
+
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            if (AutoScanPolicy.relevant(uri?.toString())) mediaChanges.tryEmit(Unit)
+        }
+    }
+
+    private var lastAutoScanStart: Long? = null
+
+    init {
+        // New videos and newly mounted drives show up without opening Settings. It follows the "Scan when the app
+        // opens" setting: someone who turned scanning off gets no scans. See AutoScanPolicy for the timing.
+        app.contentResolver.registerContentObserver(Uri.parse("content://media"), true, mediaObserver)
+        viewModelScope.launch { watchMediaChanges() }
+    }
+
+    @OptIn(FlowPreview::class)
+    private suspend fun watchMediaChanges() {
+        mediaChanges.debounce(AutoScanPolicy.QUIET_MS).collectLatest {
+            // collectLatest drops this wait when another change arrives, which starts the quiet period again.
+            delay(AutoScanPolicy.waitMs(lastAutoScanStart, SystemClock.elapsedRealtime()))
+            if (HipoSettings.autoScan.value) {
+                lastAutoScanStart = SystemClock.elapsedRealtime()
+                scan()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        getApplication<Application>().contentResolver.unregisterContentObserver(mediaObserver)
+        super.onCleared()
+    }
 
     /** Starts a scan, or queues one behind the running scan. Never two at once, and a running scan is not thrown away. */
     fun scan() {
