@@ -81,11 +81,17 @@ class PlaybackManager(private val app: Application) {
 
     /** The one view that currently shows the video. Setting a new owner takes the surface from the old one. */
     private val surface = SurfaceOwner<PlayerView>()
+    private val handover = SurfaceHandover<PlayerView>()
+    /** The view whose surface was just bound by [completeHandover]; the full-screen callback must not rebind it again. */
+    private var freshlyBound: PlayerView? = null
     private val loggedSurfaces = WeakHashMap<SurfaceView, Boolean>()
 
     init {
         // The service is about to release its player: the view must stop drawing on it first.
-        HipoPlaybackService.onRendererReleasing = { surface.current?.player = null }
+        HipoPlaybackService.onRendererReleasing = {
+            surface.current?.player = null
+            handover.abandon()?.player = null
+        }
     }
 
     private val listener = object : Player.Listener {
@@ -111,6 +117,7 @@ class PlaybackManager(private val app: Application) {
     fun holdPicture() {
         picturePendingUntil = SystemClock.elapsedRealtime() + HOLD_MAX_MS
         surface.current?.player = null
+        handover.abandon()?.player = null
         HipoPlaybackService.renderedFrame.value = null
         frameWatchdog.reset()
         PlaybackLog.ui("surface", "hold until playing")
@@ -136,6 +143,7 @@ class PlaybackManager(private val app: Application) {
     /** Re-points the owning view if the player it should draw from changed (service restarted, controller replaced). */
     private fun ensureRendererBound() {
         val view = surface.current ?: return
+        if (handover.isAwaiting(view)) return // its surface does not exist yet; completeHandover binds it
         val want = desiredPlayer()
         if (view.player !== want) {
             PlaybackLog.ui("surface", "rebind", "view=${System.identityHashCode(view)} to=${if (want == null) "none" else want::class.java.simpleName}")
@@ -251,24 +259,52 @@ class PlaybackManager(private val app: Application) {
         val want = desiredPlayer()
         if (surface.current === view && want != null && view.player === want) return // already bound: nothing to redo
         pictureKick.reset()
+        freshlyBound = null
         val previous = surface.acquire(view)
-        previous?.player = null
         // A new surface must show its own first frame; a frame drawn on the old one proves nothing about this one.
         HipoPlaybackService.renderedFrame.value = null
         frameWatchdog.reset()
         renderRecovery.onSurfaceChanged()
-        view.player = desiredPlayer()
         logSurfaceOnce(view)
+        // The new view takes the player first and the old one lets go after: letting go first clears the video
+        // output and the decoder with it. A surface that does not exist yet is waited for, see [SurfaceHandover].
+        val plan = handover.begin(view, previous, surfaceValid = hasValidSurface(view), hasPlayer = want != null)
+        if (plan.bindNow) view.player = desiredPlayer()
+        plan.release.forEach { it.player = null }
         PlaybackLog.ui(
             "surface", "attach",
             "view=${System.identityHashCode(view)} replaced=${previous?.let { System.identityHashCode(it) }} " +
-                "bound=${view.player?.let { it::class.java.simpleName } ?: "none"} connected=${controller != null} " +
-                "media=${controller?.currentMediaItem?.mediaId} pos=${controller?.currentPosition}",
+                "bound=${view.player?.let { it::class.java.simpleName } ?: "none"} waiting=${handover.isAwaiting(view)} " +
+                "connected=${controller != null} media=${controller?.currentMediaItem?.mediaId} pos=${controller?.currentPosition}",
         )
+    }
+
+    /** A SurfaceView that is not created yet (or already destroyed) cannot take a decoder; anything else is bound as before. */
+    private fun hasValidSurface(view: PlayerView): Boolean {
+        val sv = view.videoSurfaceView as? SurfaceView ?: return true
+        return sv.holder.surface?.isValid == true
+    }
+
+    /** The waiting view's surface exists now: bind it, and only then let the old view go. True when it bound. */
+    private fun completeHandover(view: PlayerView): Boolean {
+        val plan = handover.complete(view, surface.current) ?: return false
+        if (plan.bindNow) {
+            view.player = desiredPlayer()
+            HipoPlaybackService.renderedFrame.value = null
+            frameWatchdog.reset()
+            renderRecovery.onSurfaceChanged()
+        }
+        plan.release.forEach { it.player = null }
+        PlaybackLog.ui(
+            "surface", "handover complete",
+            "view=${System.identityHashCode(view)} bound=${view.player?.let { it::class.java.simpleName } ?: "none"}",
+        )
+        return plan.bindNow
     }
 
     /** Gives [view]'s player binding a clean start: let go, then bind again. The queue and position are untouched. */
     private fun rebind(view: PlayerView, why: String) {
+        if (handover.isAwaiting(view)) return
         view.player = null
         view.player = desiredPlayer()
         HipoPlaybackService.renderedFrame.value = null
@@ -280,6 +316,11 @@ class PlaybackManager(private val app: Application) {
     /** The owner's real surface was just created (first show, a dialog or window change). Make sure the player draws on it. */
     fun onSurfaceReady(view: PlayerView) {
         if (surface.current !== view || desiredPlayer() == null) return
+        if (completeHandover(view)) return
+        if (freshlyBound === view) { // the shared callback bound it a moment ago; rebinding now would drop the decoder again
+            freshlyBound = null
+            return
+        }
         rebind(view, "surface created")
     }
 
@@ -294,7 +335,10 @@ class PlaybackManager(private val app: Application) {
     /** Lets go of the surface, but only if [view] still owns it: a late detach must not blank a newer owner. */
     fun detach(view: PlayerView) {
         val owned = surface.release(view)
-        if (owned) view.player = null
+        if (owned) {
+            view.player = null
+            handover.abandon()?.player = null
+        }
         PlaybackLog.ui(
             "surface", if (owned) "detach" else "detach ignored (stale)",
             "view=${System.identityHashCode(view)} pos=${controller?.currentPosition}",
@@ -306,8 +350,10 @@ class PlaybackManager(private val app: Application) {
         val sv = view.videoSurfaceView as? SurfaceView ?: return
         if (loggedSurfaces.put(sv, true) != null) return
         sv.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) =
+            override fun surfaceCreated(holder: SurfaceHolder) {
                 PlaybackLog.ui("surface", "created", "view=${System.identityHashCode(view)}")
+                if (completeHandover(view)) freshlyBound = view
+            }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
                 PlaybackLog.ui("surface", "changed", "view=${System.identityHashCode(view)} ${width}x$height")
@@ -393,7 +439,7 @@ class PlaybackManager(private val app: Application) {
         diag("recovery", c, "step=$step cause=$pipeline")
         if (step != RenderStep.GIVE_UP) HipoPlaybackService.renderedFrame.value = null
         when (step) {
-            RenderStep.REATTACH_SURFACE -> surface.current?.let { view ->
+            RenderStep.REATTACH_SURFACE -> surface.current?.takeUnless { handover.isAwaiting(it) }?.let { view ->
                 view.player = null
                 view.player = desiredPlayer()
             }
@@ -549,6 +595,7 @@ class PlaybackManager(private val app: Application) {
         reconnect = null
         // The view lets go of the player before the service releases it.
         surface.current?.player = null
+        handover.abandon()?.player = null
         renderRecovery.reset()
         pictureKick.reset()
         picturePendingUntil = null
