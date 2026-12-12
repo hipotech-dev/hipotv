@@ -81,7 +81,7 @@ class SurfaceHandoverTest {
         h.begin(b, previous = a, surfaceValid = false, hasPlayer = true) // a shows, b waits
         val plan = h.begin(c, previous = b, surfaceValid = false, hasPlayer = true)
         assertFalse(plan.bindNow)
-        assertTrue("a still shows the video and must keep it", plan.release.isEmpty())
+        assertEquals("only the unbound waiting view lets go; a still shows the video", listOf(b), plan.release)
         assertTrue(h.isAwaiting(c))
         assertFalse(h.isAwaiting(b))
         val done = h.complete(c, owner = c)!!
