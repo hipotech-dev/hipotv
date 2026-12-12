@@ -181,6 +181,8 @@ internal fun HeroContent(
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = height)) {
         // Whether the Favorite label fits is decided by the width actually available, never by playback state.
         val favoriteIconOnly = HeroActions.favoriteIconOnly(resumable, compact, (maxWidth.value - 16f).toInt())
+        // The width the title really has: the text column's share of the block, less its side padding.
+        val titleWidthDp = maxWidth.value * (if (compact) 1f else 0.58f) - 16f
         Column(
             Modifier.align(Alignment.BottomStart)
                 .fillMaxWidth(if (compact) 1f else 0.58f)
@@ -194,21 +196,16 @@ internal fun HeroContent(
             ) { text ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(text.label, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
-                    // Long names must show in full: the type shrinks with the length and the title may use up to
-                    // four lines, so nothing is cut with "...". Short names keep the large size.
-                    val long = text.title.length
-                    val sizeSp = if (compact) {
-                        when { long > 90 -> 17; long > 60 -> 20; else -> 24 }
-                    } else {
-                        when { long > 90 -> 24; long > 60 -> 30; long > 40 -> 34; else -> 38 }
-                    }
+                    // Long names must show in full. The size and the number of lines come from the title's length and the
+                    // width it really has (see HeroTitle), not from fixed length steps that a narrow column outgrew.
+                    val fit = HeroTitle.fit(text.title.length, titleWidthDp, compact)
                     Text(
                         text.title,
                         color = Color.White,
-                        fontSize = sizeSp.sp,
-                        lineHeight = (sizeSp * 1.18f).sp,
+                        fontSize = fit.sizeSp.sp,
+                        lineHeight = (fit.sizeSp * 1.18f).sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 4,
+                        maxLines = fit.maxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (text.meta.isNotEmpty()) Text(text.meta, color = Muted, fontSize = 14.sp, maxLines = 1)
