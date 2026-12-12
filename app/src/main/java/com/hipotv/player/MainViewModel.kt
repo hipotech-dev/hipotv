@@ -151,6 +151,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Adds several videos in one go, in the order given, after what is already in the playlist. Videos already in it are skipped. */
+    fun addAllToPlaylist(playlistId: Long, videoIds: List<String>) {
+        if (videoIds.isEmpty()) return
+        // One coroutine, one video after the other, so each gets the next free position.
+        viewModelScope.launch { videoIds.forEach { dao.addToPlaylist(playlistId, it) } }
+    }
+
     /** Stores the order shown on screen. Unavailable videos keep their membership, after these. */
     fun reorder(playlistId: Long, visibleIds: List<String>) {
         val hidden = entries.value.filter { it.playlistId == playlistId && it.videoId !in visibleIds }
