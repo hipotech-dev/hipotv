@@ -258,7 +258,7 @@ internal fun SettingsScreen(
         item {
             SettingRow(
                 "Direct video output",
-                "Draws full-screen video on the TV's video layer. Try it if large files lag. Applies the next time a video opens",
+                "Draws full-screen video on the TV's own video layer. Turn off if a video shows a blue or black screen. Applies the next time a video opens",
                 onOff(s.directVideo.value),
                 on = s.directVideo.value,
             ) { s.toggle(s.directVideo) }
