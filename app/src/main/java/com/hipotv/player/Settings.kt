@@ -92,8 +92,11 @@ object HipoSettings {
 
     // Library
     val autoScan = BoolPref("auto_scan", true)
-    /** Draw the full-screen video on the TV's own video layer (SurfaceView) instead of through the app (TextureView). */
-    val directVideo = BoolPref("direct_video", false)
+    /**
+     * Draw the full-screen video on the TV's own video layer (SurfaceView, the default since 0.9.11: smooth for all
+     * sizes on the TCL TV it was tested on) instead of through the app (TextureView, the fallback).
+     */
+    val directVideo = BoolPref("direct_video", true)
 
     // Updates
     /** Look for a new HipoTV release a few seconds after the app opens. Manual checks always work. */
