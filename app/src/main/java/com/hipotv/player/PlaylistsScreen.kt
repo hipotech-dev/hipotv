@@ -18,7 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-private enum class Edit { NONE, ORDER, RENAME, DELETE }
+private enum class Edit { NONE, ORDER, RENAME, DELETE, ADD }
 
 /** Videos of a custom playlist in its stored order, skipping disconnected ones. */
 private fun videosOf(id: Long, entries: List<PlaylistVideo>, byId: Map<String, Video>) =
@@ -53,6 +53,9 @@ internal fun PlaylistsScreen(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Chip(if (edit == Edit.ADD) "Done adding" else "Add videos", active = edit == Edit.ADD) {
+                edit = if (edit == Edit.ADD) Edit.NONE else Edit.ADD
+            }
             if (videos.isNotEmpty()) {
                 Chip("Play all") { onPlayAll(videos, false) }
                 Chip("Shuffle") { onPlayAll(videos, true) }
@@ -92,7 +95,23 @@ internal fun PlaylistsScreen(
                     }
                 }
             }
-            Edit.NONE -> Grid(videos, "my-${custom.id}", memory, open, preview) { model.toggleFavorite(it.id) }
+            Edit.ADD -> PlaylistPicker(
+                all = all,
+                inPlaylist = remember(entries, custom.id) {
+                    entries.filter { it.playlistId == custom.id }.map { it.videoId }.toSet()
+                },
+                onSet = { video, included -> model.setInPlaylist(custom.id, video.id, included) },
+                onAddAll = { picked -> model.addAllToPlaylist(custom.id, picked.map { it.id }) },
+                onDone = { edit = Edit.NONE },
+            )
+            Edit.NONE -> if (videos.isEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This playlist is empty. Add videos from your folders or by search.", color = Color.White)
+                    Chip("Add videos") { edit = Edit.ADD }
+                }
+            } else {
+                Grid(videos, "my-${custom.id}", memory, open, preview) { model.toggleFavorite(it.id) }
+            }
         }
     } else if (auto != null) {
         Heading("${auto.title} (${auto.videos.size})")
