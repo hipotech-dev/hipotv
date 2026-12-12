@@ -130,7 +130,8 @@ class PlayerActivity : ComponentActivity() {
 
         continueBackground = PlaybackSettings.continueInBackground(this)
 
-        view = (layoutInflater.inflate(R.layout.hipo_player_texture, null) as PlayerView).apply {
+        val layout = if (HipoSettings.directVideo.value) R.layout.hipo_player_surface else R.layout.hipo_player_texture
+        view = (layoutInflater.inflate(layout, null) as PlayerView).apply {
             // PlayerView keeps a black "shutter" over the picture until it hears the first rendered frame. A
             // view that joins a session already playing may never hear it, which shows black with sound.
             // A transparent shutter lets the decoded picture show whether or not that event arrives.
