@@ -92,6 +92,8 @@ object HipoSettings {
 
     // Library
     val autoScan = BoolPref("auto_scan", true)
+    /** Draw the full-screen video on the TV's own video layer (SurfaceView) instead of through the app (TextureView). */
+    val directVideo = BoolPref("direct_video", false)
 
     // Updates
     /** Look for a new HipoTV release a few seconds after the app opens. Manual checks always work. */
@@ -123,7 +125,7 @@ object HipoSettings {
         prefs = p
         listOf(
             compactCards, heroBanner, sidebarAutoHide, sidebarPinned, sidebarAnimation, previewAutoplay,
-            previewSound, confirmExit, debugLogging, startupSound, startupAnimation, interfaceTransitions, reducedMotion, autoScan,
+            previewSound, confirmExit, debugLogging, startupSound, startupAnimation, interfaceTransitions, reducedMotion, autoScan, directVideo,
             updateAutoCheck,
         ).forEach { it.load(p) }
         listOf(

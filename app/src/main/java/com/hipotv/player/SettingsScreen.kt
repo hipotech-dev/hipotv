@@ -256,6 +256,14 @@ internal fun SettingsScreen(
             }
         }
         item {
+            SettingRow(
+                "Direct video output",
+                "Draws full-screen video on the TV's video layer. Try it if large files lag. Applies the next time a video opens",
+                onOff(s.directVideo.value),
+                on = s.directVideo.value,
+            ) { s.toggle(s.directVideo) }
+        }
+        item {
             SettingRow("Debug logging", "Adds file names and paths to the system log. Leave off unless troubleshooting", onOff(s.debugLogging.value), on = s.debugLogging.value) {
                 s.toggle(s.debugLogging)
             }

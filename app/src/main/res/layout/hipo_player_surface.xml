@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same full-screen player as hipo_player_texture, but drawn on a SurfaceView: the TV's own video layer composes
+     the picture, with no copy through the app. Usually smoother for large or high-bitrate files. Chosen by the
+     "Direct video output" setting; the TextureView layout stays the default. -->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:surface_type="surface_view"
+    app:use_controller="false"
+    app:keep_content_on_player_reset="true"
+    app:shutter_background_color="@android:color/transparent" />
