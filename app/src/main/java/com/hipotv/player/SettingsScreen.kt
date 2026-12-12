@@ -18,6 +18,12 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -278,24 +284,46 @@ internal fun SettingsScreen(
     }
 }
 
-/** The recent playback events, newest first, so a problem on a TV without a computer can still be reported. */
+/**
+ * The recent playback events, newest first, so a problem on a TV without a computer can still be reported.
+ * A remote cannot scroll a dialog, so the log is shown a page at a time: Down shows older lines, Up newer ones.
+ */
 @Composable
 private fun PlaybackLogDialog(onClose: () -> Unit) {
     val lines = remember {
-        PlaybackLog.recent().takeLast(26).asReversed().map { e ->
+        PlaybackLog.recent().asReversed().map { e ->
             "${e.kind.name.take(3).lowercase()} ${e.source} ${e.what}${if (e.detail.isEmpty()) "" else " " + e.detail}"
         }
     }
+    val pageSize = 12
+    val pages = ((lines.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+    var page by remember { mutableStateOf(0) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Dialog(onDismissRequest = onClose) {
         Column(
-            Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(20.dp),
+            Modifier
+                .fillMaxWidth()
+                .background(Panel, RoundedCornerShape(16.dp))
+                .padding(20.dp)
+                .focusRequester(focus)
+                .focusable()
+                .onKeyEvent { e ->
+                    if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    when (e.key) {
+                        Key.DirectionDown, Key.PageDown, Key.DirectionRight -> { page = (page + 1).coerceAtMost(pages - 1); true }
+                        Key.DirectionUp, Key.PageUp, Key.DirectionLeft -> { page = (page - 1).coerceAtLeast(0); true }
+                        else -> false
+                    }
+                },
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text("Playback log  (session ${PlaybackLog.sessionId}, newest first)", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("Playback log  (session ${PlaybackLog.sessionId}, newest first)  page ${page + 1}/$pages", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             if (lines.isEmpty()) Text("Nothing recorded yet.", color = Muted, fontSize = 13.sp)
-            for (line in lines) {
+            for (line in lines.drop(page * pageSize).take(pageSize)) {
                 Text(line, color = Color.White, fontSize = 11.sp, maxLines = 2, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
             }
+            if (pages > 1) Text("Down: older lines    Up: newer lines    Back: close", color = Muted, fontSize = 11.sp)
         }
     }
 }
