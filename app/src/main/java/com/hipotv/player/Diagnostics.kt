@@ -38,7 +38,7 @@ import androidx.compose.ui.window.Dialog
  * or addresses anywhere else in it. Free of Android types so it can be unit tested.
  */
 object DiagnosticsReport {
-    /** Playback lines kept in the report. The log holds 300; the newest are the ones that explain a problem. */
+    /** Playback lines kept in the report. This matches what the playback log holds, so all of it is included. */
     const val MAX_PLAYBACK_LINES = 300
 
     data class Input(
@@ -167,7 +167,8 @@ private fun saveReport(context: android.content.Context, report: String): String
     val name = "hipotv-log-${System.currentTimeMillis()}.txt"
     for (folder in usbRoots + downloads) {
         val file = java.io.File(folder, name)
-        if (runCatching { file.writeText(report) }.isSuccess) return file.absolutePath
+        // Downloads may not exist yet on a TV.
+        if (runCatching { folder.mkdirs(); file.writeText(report) }.isSuccess) return file.absolutePath
     }
     return null
 }

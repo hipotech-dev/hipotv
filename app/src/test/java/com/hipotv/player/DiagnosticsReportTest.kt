@@ -33,12 +33,13 @@ class DiagnosticsReportTest {
     }
 
     @Test fun onlyTheNewestPlaybackLinesAreKept() {
-        val lines = (1..100).map { "line$it" }
+        val max = DiagnosticsReport.MAX_PLAYBACK_LINES
+        val lines = (1..max + 40).map { "line$it" }
         val text = DiagnosticsReport.build(input(lines))
         assertFalse(text.contains("  line40\n"))
         assertTrue(text.contains("  line41\n"))
-        assertTrue(text.contains("  line100\n"))
-        assertTrue(text.contains("(newest last, ${DiagnosticsReport.MAX_PLAYBACK_LINES} lines)"))
+        assertTrue(text.contains("  line${max + 40}\n"))
+        assertTrue(text.contains("(newest last, $max lines)"))
     }
 
     @Test fun missingScanAndLibraryAreSaidPlainly() {
