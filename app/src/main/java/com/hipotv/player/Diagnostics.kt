@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -131,8 +132,11 @@ internal fun DiagnosticsDialog(report: String, onClose: () -> Unit) {
         ) {
             Text("Diagnostics", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Text("No file names or folders are included.", color = Muted, fontSize = 12.sp)
-            for (line in shown) {
-                Text(line, color = Color.White, fontSize = 10.sp, maxLines = 2, fontFamily = FontFamily.Monospace)
+            // The text takes only the height left over, so the buttons stay on screen on a TV.
+            Column(Modifier.weight(1f, fill = false).clipToBounds()) {
+                for (line in shown) {
+                    Text(line, color = Color.White, fontSize = 10.sp, maxLines = 2, fontFamily = FontFamily.Monospace)
+                }
             }
             if (note.isNotEmpty()) Text(note, color = Accent, fontSize = 12.sp)
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
