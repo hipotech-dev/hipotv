@@ -318,12 +318,25 @@ class HipoPlaybackService : MediaSessionService() {
             )
         }
 
+        private val decoderRetry = DecoderRetryPolicy()
+
         override fun onPlayerError(error: PlaybackException) {
             val id = player.currentMediaItem?.mediaId
             val cause = error.cause?.let { " cause=${it::class.java.simpleName}: ${it.message}" }.orEmpty()
             PlaybackLog.player("error", "${error.errorCodeName} media=$id pos=${player.currentPosition}$cause")
             // A read error (file path refused, drive hiccup) gets the same ladder as a stall: the other way of
             // reading the file, then from the start. Decoder and format errors are not read errors and are left alone.
+            val decoderFailed = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+            if (decoderFailed && decoderRetry.shouldRetry(id)) {
+                // prepare() keeps the queue, position and playWhenReady, so a paused video stays paused.
+                handler.postDelayed({
+                    if (!exiting && player.currentMediaItem?.mediaId == id && player.playerError != null) {
+                        PlaybackLog.player("decoderRetry", "media=$id")
+                        player.prepare()
+                    }
+                }, 500L)
+            }
             if (error.errorCode in IO_ERROR_RANGE) {
                 val step = recovery.onError(id) ?: return
                 handler.post { if (!exiting && player.currentMediaItem?.mediaId == id) runRecovery(step) }

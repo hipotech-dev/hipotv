@@ -2,6 +2,9 @@
 
 package com.hipotv.player
 
+import android.view.LayoutInflater
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -106,6 +109,9 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
                     when {
                         state.error != null -> "Cannot play this video. Press play to retry"
                         state.audioOnlyFallback -> "Sound only: this device cannot show the picture"
+                        state.noPictureTrack -> "Sound only: no picture found in this file"
+                        state.pictureMissing -> "Picture not showing. Press play to restart"
+                        state.recoveringPicture -> "Restoring the picture..."
                         state.loadingStalled -> "Not loading. Press play to retry"
                         state.connection != Connection.CONNECTED -> "Reconnecting..."
                         state.loading -> "Loading..."
@@ -143,12 +149,13 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
 private fun MiniVideo(manager: PlaybackManager, modifier: Modifier) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val view = remember {
-        PlayerView(context).apply {
-            useController = false
-            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+    // The same video output as the full-screen player, so the "Direct video output" setting applies to both.
+    // With different surface types, one screen can show the picture while the other stays black.
+    val direct = HipoSettings.directVideo.value
+    val view = remember(direct) {
+        val layout = if (direct) R.layout.hipo_player_surface else R.layout.hipo_player_texture
+        (LayoutInflater.from(context).inflate(layout, null) as PlayerView).apply {
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            setKeepContentOnPlayerReset(true)
             isFocusable = false
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
@@ -165,5 +172,6 @@ private fun MiniVideo(manager: PlaybackManager, modifier: Modifier) {
             manager.detach(view)
         }
     }
-    AndroidView(factory = { view }, modifier = modifier.background(Color.Black))
+    // AndroidView runs its factory once; the key swaps in the new view when the setting changes.
+    key(view) { AndroidView(factory = { view }, modifier = modifier.clipToBounds().background(Color.Black)) }
 }

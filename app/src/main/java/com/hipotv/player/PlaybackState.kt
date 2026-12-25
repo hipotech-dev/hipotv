@@ -77,6 +77,10 @@ data class PlaybackState(
     val audioOnlyFallback: Boolean
         get() = active && hasVideoTrack && !videoSelected && !buffering && error == null
 
+    /** The file should have a picture, but the player found no video track in it. */
+    val noPictureTrack: Boolean
+        get() = active && !buffering && error == null && pipeline == VideoPipelineState.NO_VIDEO_TRACK
+
     val phase: PlaybackPhase
         get() = when {
             !active -> PlaybackPhase.IDLE
@@ -97,6 +101,7 @@ data class PlaybackState(
             !active -> if (connection == Connection.FAILED) "Cannot reach the player. Please try again." else null
             error != null -> "Cannot play this video ($error). Press play to try again."
             audioOnlyFallback -> "This device cannot decode the picture of this video. Only the sound is playing."
+            noPictureTrack -> "No picture was found in this file. Only the sound is playing."
             pictureMissing -> "The picture is not showing although the sound is playing. Press play to restart the video."
             recoveringPicture -> "Restoring the picture..."
             loadingStalled -> "Still loading. The file may be unavailable. Press play to try again."

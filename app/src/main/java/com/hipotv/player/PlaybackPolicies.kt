@@ -42,6 +42,20 @@ internal object PlayerStartPolicy {
 }
 
 /**
+ * One retry for a decoder that failed to start or stopped, for example because another decoder had not been
+ * released yet. Once per video, and reaching READY again does not re-arm it, so a bad file cannot loop.
+ */
+internal class DecoderRetryPolicy {
+    private var retried: String? = null
+
+    fun shouldRetry(mediaId: String?): Boolean {
+        if (mediaId.isNullOrEmpty() || retried == mediaId) return false
+        retried = mediaId
+        return true
+    }
+}
+
+/**
  * Loading must not stay on screen forever. The player says BUFFERING for as long as it waits for data,
  * which on a pulled USB drive is for ever, so the screen needs its own time limit.
  */
