@@ -208,3 +208,13 @@ class UnhealthySessionStartTest {
         assertTrue(w.stalled(true, 2500))
     }
 }
+
+class DecoderRetryPolicyTest {
+    @org.junit.Test fun retriesOncePerVideo() {
+        val p = DecoderRetryPolicy()
+        org.junit.Assert.assertTrue(p.shouldRetry("a"))
+        org.junit.Assert.assertFalse(p.shouldRetry("a"))
+        org.junit.Assert.assertTrue(p.shouldRetry("b"))
+        org.junit.Assert.assertFalse(p.shouldRetry(null))
+    }
+}

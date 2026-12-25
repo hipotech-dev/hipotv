@@ -95,4 +95,17 @@ class FirstFrameWatchdogTest {
         ).copy(pictureMissing = true)
         assertTrue(s.problem!!.contains("cannot decode"))
     }
+
+    @Test fun aFileWithNoPictureTrackIsReported() {
+        val s = PlaybackState.from(
+            PlayerSnapshot("v1", count = 1, playWhenReady = true, playbackState = Player.STATE_READY, hasVideoTrack = false, videoSelected = false),
+        ).copy(pipeline = VideoPipelineState.NO_VIDEO_TRACK)
+        assertTrue(s.noPictureTrack)
+        assertTrue(s.problem!!.contains("No picture"))
+    }
+
+    @Test fun intendedAudioOnlyIsNotAProblem() {
+        val s = playing().copy(hasVideoTrack = false, videoSelected = false, pipeline = VideoPipelineState.AUDIO_ONLY_INTENDED)
+        assertEquals(null, s.problem)
+    }
 }
