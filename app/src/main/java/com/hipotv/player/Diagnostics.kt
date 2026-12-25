@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,7 +39,7 @@ import androidx.compose.ui.window.Dialog
  */
 object DiagnosticsReport {
     /** Playback lines kept in the report. The log holds 300; the newest are the ones that explain a problem. */
-    const val MAX_PLAYBACK_LINES = 60
+    const val MAX_PLAYBACK_LINES = 300
 
     data class Input(
         val appVersion: String,
@@ -136,6 +137,10 @@ internal fun DiagnosticsDialog(report: String, onClose: () -> Unit) {
             if (note.isNotEmpty()) Text(note, color = Accent, fontSize = 12.sp)
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ActionButton(Icons.Filled.Close, "Close", Modifier.focusRequester(close).width(140.dp), onClick = onClose)
+                ActionButton(Icons.Filled.Save, "Save file", Modifier.width(160.dp)) {
+                    val saved = saveReport(context, report)
+                    note = if (saved != null) "Saved: $saved" else "Could not save. Check the drive and the file access permission."
+                }
                 ActionButton(Icons.Filled.Share, "Share", Modifier.width(140.dp), primary = true) {
                     val send = Intent(Intent.ACTION_SEND)
                         .setType("text/plain")
@@ -151,4 +156,18 @@ internal fun DiagnosticsDialog(report: String, onClose: () -> Unit) {
             }
         }
     }
+}
+
+/** Writes the report to the top folder of a USB drive, or to Downloads. Returns the path, or null when both fail. */
+private fun saveReport(context: android.content.Context, report: String): String? {
+    // Every volume has an app folder under <root>/Android/data; the first entry is the TV's own storage.
+    val usbRoots = context.getExternalFilesDirs(null).drop(1).filterNotNull()
+        .map { java.io.File(it.absolutePath.substringBefore("/Android/")) }
+    val downloads = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+    val name = "hipotv-log-${System.currentTimeMillis()}.txt"
+    for (folder in usbRoots + downloads) {
+        val file = java.io.File(folder, name)
+        if (runCatching { file.writeText(report) }.isSuccess) return file.absolutePath
+    }
+    return null
 }

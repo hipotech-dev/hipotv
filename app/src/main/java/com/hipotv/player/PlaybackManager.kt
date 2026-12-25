@@ -115,6 +115,16 @@ class PlaybackManager(private val app: Application) {
 
     /** Called by the full-screen player just before it starts a new video: unbind now, bind when playing. */
     fun holdPicture() {
+        // A running video decoder can move to the new video without letting go of the screen. Holding here would
+        // freeze the old frame and start the new sound without its picture. The hold is only for a fresh start.
+        val c = controller
+        if (c != null && c.playbackState == Player.STATE_READY &&
+            c.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+        ) {
+            frameWatchdog.reset()
+            PlaybackLog.ui("surface", "no hold, video decoder already running")
+            return
+        }
         picturePendingUntil = SystemClock.elapsedRealtime() + HOLD_MAX_MS
         surface.current?.player = null
         handover.abandon()?.player = null
