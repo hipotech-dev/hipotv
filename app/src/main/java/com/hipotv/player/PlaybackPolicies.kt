@@ -42,6 +42,49 @@ internal object PlayerStartPolicy {
 }
 
 /**
+ * A picture that stops while the sound carries on. The player stays READY and playing, so nothing else notices:
+ * the only sign is that no more frames reach the screen. Answers at most [PER_VIDEO] times for one video, so a
+ * video that really is one still picture cannot loop.
+ */
+internal class FrozenPicturePolicy(private val limitMs: Long = LIMIT_MS) {
+    private var mediaId: String? = null
+    private var attempts = 0
+    private var frames = -1
+    private var since: Long? = null
+
+    /**
+     * Feed this about once a second. [watching] means playing, with a picture already on screen.
+     * [renderedFrames] is the decoder's count of frames shown. True when the picture should be restarted now.
+     */
+    fun frozen(id: String?, watching: Boolean, renderedFrames: Int, nowMs: Long): Boolean {
+        if (id.isNullOrEmpty() || !watching) {
+            since = null
+            return false
+        }
+        if (mediaId != id) {
+            mediaId = id
+            attempts = 0
+            since = null
+        }
+        val start = since
+        if (start == null || renderedFrames != frames) {
+            frames = renderedFrames
+            since = nowMs
+            return false
+        }
+        if (nowMs - start < limitMs || attempts >= PER_VIDEO) return false
+        attempts++
+        since = null
+        return true
+    }
+
+    companion object {
+        const val LIMIT_MS = 4_000L
+        const val PER_VIDEO = 3
+    }
+}
+
+/**
  * One retry for a decoder that failed to start or stopped, for example because another decoder had not been
  * released yet. Once per video, and reaching READY again does not re-arm it, so a bad file cannot loop.
  */
