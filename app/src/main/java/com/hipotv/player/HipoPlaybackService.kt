@@ -107,7 +107,10 @@ class HipoPlaybackService : MediaSessionService() {
         runRecovery(step)
     }
 
-    /** Seeking to where it already is makes the decoder flush and start again. The queue and sound carry on. */
+    /**
+     * Switching the video track off and on makes a new decoder. A seek, which only flushes the old one, did not
+     * unfreeze 4K AV1 on a Realtek TV. The queue, position and sound carry on.
+     */
     private fun watchPicture(now: Long) {
         val id = player.currentMediaItem?.mediaId
         val counters = player.videoDecoderCounters?.also { it.ensureUpdated() }
@@ -120,7 +123,15 @@ class HipoPlaybackService : MediaSessionService() {
             "media=$id pos=$position buffered=${player.bufferedPosition} " +
                 "shown=${counters?.renderedOutputBufferCount} dropped=${counters?.droppedBufferCount}",
         )
-        player.seekTo(position)
+        setVideoOff(true)
+        // Always switched back on, whatever has happened to the video meanwhile.
+        handler.postDelayed({ if (!exiting) setVideoOff(false) }, DECODER_OFF_MS)
+    }
+
+    private fun setVideoOff(off: Boolean) {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, off)
+            .build()
     }
 
     /** Runs on the main thread, like every other use of [player]. */
@@ -548,6 +559,7 @@ class HipoPlaybackService : MediaSessionService() {
         /** Playback errors in the IO range (2000 to 2999): the source could not be read. */
         private val IO_ERROR_RANGE = 2000..2999
         private const val WATCH_INTERVAL_MS = 1_000L
+        private const val DECODER_OFF_MS = 500L
 
         /** The user pressed Play to retry: the ladder starts again from its first step. */
         internal fun userRetry() {
