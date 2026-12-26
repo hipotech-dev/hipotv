@@ -79,7 +79,7 @@ internal class FrozenPicturePolicy(private val limitMs: Long = LIMIT_MS) {
     }
 
     companion object {
-        const val LIMIT_MS = 4_000L
+        const val LIMIT_MS = 3_000L
         const val PER_VIDEO = 3
     }
 }

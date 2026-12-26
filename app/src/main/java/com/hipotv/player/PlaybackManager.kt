@@ -88,6 +88,17 @@ class PlaybackManager(private val app: Application) {
     private var freshDecoderFor: PlayerView? = null
     /** When the running video was last given a surface. A first frame needs a moment after this. */
     private var surfaceGivenAt = 0L
+
+    /**
+     * A TCL TV's Realtek decoder froze 4K AV1 after a running decoder was given another surface. On such a device
+     * the decoder is created on the screen it draws on, and is never carried to another one.
+     */
+    private val realtek by lazy {
+        runCatching {
+            android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+                .any { !it.isEncoder && it.name.contains("realtek", ignoreCase = true) }
+        }.getOrDefault(false)
+    }
     private val loggedSurfaces = WeakHashMap<SurfaceView, Boolean>()
 
     init {
@@ -127,6 +138,12 @@ class PlaybackManager(private val app: Application) {
         ) {
             frameWatchdog.reset()
             PlaybackLog.ui("surface", "no hold, video decoder already running")
+            return
+        }
+        if (realtek) {
+            // Holding would start the decoder without a screen and move it to the screen afterwards.
+            frameWatchdog.reset()
+            PlaybackLog.ui("surface", "no hold, decoder starts on the screen")
             return
         }
         picturePendingUntil = SystemClock.elapsedRealtime() + HOLD_MAX_MS
@@ -271,15 +288,18 @@ class PlaybackManager(private val app: Application) {
 
     /**
      * Gives [view] the video surface. Any other view is detached first, so two views never compete.
-     * [freshDecoder] asks for a new video decoder when a running video moves here, on decoders that need it.
+     * On a Realtek device a running video that moves to another view gets a new decoder; [freshDecoder] asks for
+     * one even when no other view held the surface.
      */
     fun attach(view: PlayerView, freshDecoder: Boolean = false) {
         val want = desiredPlayer()
         if (surface.current === view && want != null && view.player === want) return // already bound: nothing to redo
         pictureKick.reset()
         freshlyBound = null
-        freshDecoderFor = view.takeIf { freshDecoder }
         val previous = surface.acquire(view)
+        // A second call for the same view must not forget what the first one asked for.
+        if (freshDecoder || (previous != null && previous !== view)) freshDecoderFor = view
+        else if (freshDecoderFor !== view) freshDecoderFor = null
         surfaceGivenAt = SystemClock.elapsedRealtime()
         // A new surface must show its own first frame; a frame drawn on the old one proves nothing about this one.
         HipoPlaybackService.renderedFrame.value = null
@@ -300,16 +320,12 @@ class PlaybackManager(private val app: Application) {
         restartDecoderIfAsked(view)
     }
 
-    /**
-     * On a TCL TV with a Realtek decoder, 4K AV1 froze about five seconds after the running decoder was moved from
-     * the full-screen surface to the mini-player's. Switching the video renderer off and on makes a new decoder on
-     * the new surface. The other direction, to full screen, is left alone (see [holdPicture]).
-     */
+    /** Switching the video renderer off and on makes a new decoder on the surface [view] now has. */
     private fun restartDecoderIfAsked(view: PlayerView) {
         if (freshDecoderFor !== view || view.player == null) return
         freshDecoderFor = null
         val c = controller ?: return
-        if (!HipoPlaybackService.lastDecoder.contains("realtek", ignoreCase = true)) return
+        if (!realtek) return
         if (c.playbackState != Player.STATE_READY) return
         if (c.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }) return
         HipoPlaybackService.renderedFrame.value = null
@@ -374,7 +390,8 @@ class PlaybackManager(private val app: Application) {
      * had just received it froze the video five seconds later.
      */
     fun ensurePicture(view: PlayerView) {
-        if (surface.current !== view) return
+        // Taking the surface away and giving it back is the move that froze the Realtek decoder.
+        if (surface.current !== view || realtek) return
         val wait = surfaceGivenAt + KICK_GRACE_MS - SystemClock.elapsedRealtime()
         if (wait > 0) {
             view.postDelayed({ ensurePicture(view) }, wait)
