@@ -110,7 +110,7 @@ class HipoPlaybackService : MediaSessionService() {
         val id = item.mediaId
         val index = player.currentMediaItemIndex
         val position = player.currentPosition.coerceAtLeast(0)
-        PlaybackLog.player("recovery", "$step media=$id pos=$position")
+        PlaybackLog.player("recovery", "$step media=$id pos=$position buffered=${player.bufferedPosition}")
         when (step) {
             RecoveryStep.SWITCH_SOURCE -> {
                 item.localConfiguration?.uri?.toString()?.let { PlaybackSources.toggle(it) }

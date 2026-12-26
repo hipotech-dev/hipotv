@@ -64,4 +64,11 @@ class LogRedactorTest {
         }
         org.junit.Assert.assertTrue(LogRedactor.redact("x primary|a b.mkv pending gen=3").endsWith(" gen=3"))
     }
+
+    @Test fun seekPositionsSurviveRedaction() {
+        val out = LogRedactor.redact("discontinuity SEEK primary|My Film.mkv@27794 -> primary|My Film.mkv@27000")
+        org.junit.Assert.assertFalse(out.contains("Film"))
+        org.junit.Assert.assertTrue(out.contains("@27794 -> <"))
+        org.junit.Assert.assertTrue(out.endsWith("@27000"))
+    }
 }
