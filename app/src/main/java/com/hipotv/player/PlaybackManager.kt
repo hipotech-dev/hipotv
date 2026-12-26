@@ -84,6 +84,10 @@ class PlaybackManager(private val app: Application) {
     private val handover = SurfaceHandover<PlayerView>()
     /** The view whose surface was just bound by [completeHandover]; the full-screen callback must not rebind it again. */
     private var freshlyBound: PlayerView? = null
+    /** A view that asked for a new decoder once the running video is bound to it. See [attach]. */
+    private var freshDecoderFor: PlayerView? = null
+    /** When the running video was last given a surface. A first frame needs a moment after this. */
+    private var surfaceGivenAt = 0L
     private val loggedSurfaces = WeakHashMap<SurfaceView, Boolean>()
 
     init {
@@ -140,6 +144,7 @@ class PlaybackManager(private val app: Application) {
         picturePendingUntil = null
         pictureKick.reset()
         PlaybackLog.ui("surface", "release hold", "playing=$playingNow")
+        surfaceGivenAt = now
         ensureRendererBound()
         surface.current?.let { renderRecovery.onSurfaceChanged() }
     }
@@ -264,13 +269,18 @@ class PlaybackManager(private val app: Application) {
         if (_state.value.connection != c) _state.value = _state.value.copy(connection = c)
     }
 
-    /** Gives [view] the video surface. Any other view is detached first, so two views never compete. */
-    fun attach(view: PlayerView) {
+    /**
+     * Gives [view] the video surface. Any other view is detached first, so two views never compete.
+     * [freshDecoder] asks for a new video decoder when a running video moves here, on decoders that need it.
+     */
+    fun attach(view: PlayerView, freshDecoder: Boolean = false) {
         val want = desiredPlayer()
         if (surface.current === view && want != null && view.player === want) return // already bound: nothing to redo
         pictureKick.reset()
         freshlyBound = null
+        freshDecoderFor = view.takeIf { freshDecoder }
         val previous = surface.acquire(view)
+        surfaceGivenAt = SystemClock.elapsedRealtime()
         // A new surface must show its own first frame; a frame drawn on the old one proves nothing about this one.
         HipoPlaybackService.renderedFrame.value = null
         frameWatchdog.reset()
@@ -287,6 +297,28 @@ class PlaybackManager(private val app: Application) {
                 "bound=${view.player?.let { it::class.java.simpleName } ?: "none"} waiting=${handover.isAwaiting(view)} " +
                 "connected=${controller != null} media=${controller?.currentMediaItem?.mediaId} pos=${controller?.currentPosition}",
         )
+        restartDecoderIfAsked(view)
+    }
+
+    /**
+     * On a TCL TV with a Realtek decoder, 4K AV1 froze about five seconds after the running decoder was moved from
+     * the full-screen surface to the mini-player's. Switching the video renderer off and on makes a new decoder on
+     * the new surface. The other direction, to full screen, is left alone (see [holdPicture]).
+     */
+    private fun restartDecoderIfAsked(view: PlayerView) {
+        if (freshDecoderFor !== view || view.player == null) return
+        freshDecoderFor = null
+        val c = controller ?: return
+        if (!HipoPlaybackService.lastDecoder.contains("realtek", ignoreCase = true)) return
+        if (c.playbackState != Player.STATE_READY) return
+        if (c.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }) return
+        HipoPlaybackService.renderedFrame.value = null
+        frameWatchdog.reset()
+        videoOffSince = SystemClock.elapsedRealtime()
+        c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
+        PlaybackLog.ui("surface", "new decoder", "view=${System.identityHashCode(view)}")
     }
 
     /** A SurfaceView that is not created yet (or already destroyed) cannot take a decoder; anything else is bound as before. */
@@ -298,6 +330,7 @@ class PlaybackManager(private val app: Application) {
     /** The waiting view's surface exists now: bind it, and only then let the old view go. True when it bound. */
     private fun completeHandover(view: PlayerView): Boolean {
         val plan = handover.complete(view, surface.current) ?: return false
+        surfaceGivenAt = SystemClock.elapsedRealtime()
         if (plan.bindNow) {
             view.player = desiredPlayer()
             HipoPlaybackService.renderedFrame.value = null
@@ -309,6 +342,7 @@ class PlaybackManager(private val app: Application) {
             "surface", "handover complete",
             "view=${System.identityHashCode(view)} bound=${view.player?.let { it::class.java.simpleName } ?: "none"}",
         )
+        restartDecoderIfAsked(view)
         return plan.bindNow
     }
 
@@ -334,9 +368,18 @@ class PlaybackManager(private val app: Application) {
         rebind(view, "surface created")
     }
 
-    /** About a second after a video starts: if it plays with a picture expected and no frame came, rebind once. */
+    /**
+     * If a video plays with a picture expected and no frame came, rebind once. Never sooner than [KICK_GRACE_MS]
+     * after the surface was handed over: on a TCL TV (Realtek, 4K AV1) taking the surface away from a decoder that
+     * had just received it froze the video five seconds later.
+     */
     fun ensurePicture(view: PlayerView) {
         if (surface.current !== view) return
+        val wait = surfaceGivenAt + KICK_GRACE_MS - SystemClock.elapsedRealtime()
+        if (wait > 0) {
+            view.postDelayed({ ensurePicture(view) }, wait)
+            return
+        }
         val s = _state.value
         val expected = s.playing && !s.buffering && s.hasVideoTrack && s.videoSelected
         if (pictureKick.shouldKick(s.mediaId, expected, HipoPlaybackService.renderedFrame.value)) rebind(view, "no first frame")
@@ -635,6 +678,7 @@ class PlaybackManager(private val app: Application) {
     private companion object {
         const val TAG = "HipoPlayback"
         const val RENDERER_OFF_MAX_MS = 1_500L
+        const val KICK_GRACE_MS = 4_000L
         const val HOLD_MAX_MS = 4_000L
         val RECOVERABLE = setOf(
             VideoPipelineState.NO_FRAME_WITH_SURFACE, VideoPipelineState.TRACK_NOT_SELECTED,
