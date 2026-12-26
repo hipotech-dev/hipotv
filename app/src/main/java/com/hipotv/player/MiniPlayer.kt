@@ -165,11 +165,11 @@ private fun MiniVideo(manager: PlaybackManager, modifier: Modifier) {
     }
     DisposableEffect(lifecycle, view) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) manager.attach(view)
+            if (event == Lifecycle.Event.ON_RESUME) manager.attach(view, freshDecoder = true)
             else if (event == Lifecycle.Event.ON_STOP) manager.detach(view)
         }
         lifecycle.addObserver(observer)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) manager.attach(view)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) manager.attach(view, freshDecoder = true)
         onDispose {
             lifecycle.removeObserver(observer)
             manager.detach(view)
