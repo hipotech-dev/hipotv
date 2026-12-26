@@ -6,15 +6,19 @@ package com.hipotv.player
  * without saying where the file is or what it is called. Free of Android types so it can be unit tested.
  */
 object LogRedactor {
+    /** Where a location ends: before the next key=value, or at the end of the line. */
+    private const val END = """(?=\s+\w+=|\s*[\r\n]|\s*$)"""
+
     private val patterns = listOf(
         // content:// and file:// addresses.
         Regex("""(?:content|file)://\S+"""),
-        // Library ids are "volume|path" and the path may hold spaces: run to the next key=value, comma, bracket or end.
-        Regex("""\b[\w.-]+\|.+?(?=\s+\w+=|[,;)\]]|\s*$)"""),
+        // Library ids are "volume|path". The path may hold spaces, commas and brackets: run to the next
+        // key=value or the end of the line, so no part of a name is left behind.
+        Regex("""\b[\w.-]+\|.+?$END"""),
         // Document ids such as "1234-ABCD:Movies/x.mp4" or "primary:Movies/x.mp4".
-        Regex("""\b(?:primary|[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}):\S*"""),
+        Regex("""\b(?:primary|[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}):.*?$END"""),
         // Plain file system paths.
-        Regex("""/(?:storage|sdcard|mnt|data|emulated)/\S*"""),
+        Regex("""/(?:storage|sdcard|mnt|data|emulated)/.*?$END"""),
     )
 
     /** An 8-digit code for [text]. Not reversible in practice for a path, and stable between lines of one run and the next. */

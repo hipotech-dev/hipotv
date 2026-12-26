@@ -144,7 +144,10 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
     }
 }
 
-/** Live preview from the shared player. It owns the video surface only while the app is on screen. */
+/**
+ * Live preview from the shared player. It takes the video surface only while its screen is in front: a screen
+ * that the full-screen player is opening over is still "started", and must not take the picture from it.
+ */
 @Composable
 private fun MiniVideo(manager: PlaybackManager, modifier: Modifier) {
     val context = LocalContext.current
@@ -162,11 +165,11 @@ private fun MiniVideo(manager: PlaybackManager, modifier: Modifier) {
     }
     DisposableEffect(lifecycle, view) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) manager.attach(view)
+            if (event == Lifecycle.Event.ON_RESUME) manager.attach(view)
             else if (event == Lifecycle.Event.ON_STOP) manager.detach(view)
         }
         lifecycle.addObserver(observer)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) manager.attach(view)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) manager.attach(view)
         onDispose {
             lifecycle.removeObserver(observer)
             manager.detach(view)
