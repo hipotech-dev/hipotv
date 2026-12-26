@@ -218,3 +218,27 @@ class DecoderRetryPolicyTest {
         org.junit.Assert.assertFalse(p.shouldRetry(null))
     }
 }
+
+class FrozenPicturePolicyTest {
+    @org.junit.Test fun answersOnlyWhenFramesStopWhileWatching() {
+        val p = FrozenPicturePolicy(limitMs = 1000)
+        org.junit.Assert.assertFalse(p.frozen("a", true, 10, 0))
+        org.junit.Assert.assertFalse(p.frozen("a", true, 40, 900))
+        org.junit.Assert.assertFalse(p.frozen("a", true, 40, 1800))
+        org.junit.Assert.assertTrue(p.frozen("a", true, 40, 1900))
+    }
+
+    @org.junit.Test fun pauseStartsTheClockAgain() {
+        val p = FrozenPicturePolicy(limitMs = 1000)
+        p.frozen("a", true, 10, 0)
+        org.junit.Assert.assertFalse(p.frozen("a", false, 10, 500))
+        org.junit.Assert.assertFalse(p.frozen("a", true, 10, 5000))
+    }
+
+    @org.junit.Test fun stopsAfterTheLimitForOneVideo() {
+        val p = FrozenPicturePolicy(limitMs = 1000)
+        var answers = 0
+        for (s in 0L..60L) if (p.frozen("a", true, 10, s * 1000)) answers++
+        org.junit.Assert.assertTrue(answers == FrozenPicturePolicy.PER_VIDEO)
+    }
+}

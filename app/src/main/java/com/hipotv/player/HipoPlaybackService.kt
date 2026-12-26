@@ -72,6 +72,8 @@ class HipoPlaybackService : MediaSessionService() {
     /** Fixes a load that stops making progress by itself, step by step. See [StallRecoveryPolicy]. */
     private val recovery = StallRecoveryPolicy()
 
+    private val frozenPicture = FrozenPicturePolicy()
+
     private val watchTick = object : Runnable {
         override fun run() {
             watchLoading()
@@ -91,6 +93,7 @@ class HipoPlaybackService : MediaSessionService() {
         PlaybackPriority.report(loading, now)
         // A picture is being decoded right now: thumbnail work then runs one frame at a time (see ThumbnailStore).
         PlaybackPriority.videoPlaying = player.isPlaying && player.videoFormat != null
+        watchPicture(now)
         if (state == Player.STATE_READY) {
             recovery.onHealthy()
             if (PlaybackStateHub.gaveUp.value != null) PlaybackStateHub.gaveUp.value = null
@@ -102,6 +105,22 @@ class HipoPlaybackService : MediaSessionService() {
             nowMs = now,
         ) ?: return
         runRecovery(step)
+    }
+
+    /** Seeking to where it already is makes the decoder flush and start again. The queue and sound carry on. */
+    private fun watchPicture(now: Long) {
+        val id = player.currentMediaItem?.mediaId
+        val counters = player.videoDecoderCounters?.also { it.ensureUpdated() }
+        val watching = counters != null && player.isPlaying && player.surfaceSize.width > 0 &&
+            PlaybackStateHub.renderedFrame.value == id
+        if (!frozenPicture.frozen(id, watching, counters?.renderedOutputBufferCount ?: 0, now)) return
+        val position = player.currentPosition.coerceAtLeast(0)
+        PlaybackLog.player(
+            "frozenPicture",
+            "media=$id pos=$position buffered=${player.bufferedPosition} " +
+                "shown=${counters?.renderedOutputBufferCount} dropped=${counters?.droppedBufferCount}",
+        )
+        player.seekTo(position)
     }
 
     /** Runs on the main thread, like every other use of [player]. */
