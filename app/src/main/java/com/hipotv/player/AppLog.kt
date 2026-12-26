@@ -6,8 +6,8 @@ package com.hipotv.player
  * without saying where the file is or what it is called. Free of Android types so it can be unit tested.
  */
 object LogRedactor {
-    /** Where a location ends: before the next key=value, or at the end of the line. */
-    private const val END = """(?=\s+\w+=|\s*[\r\n]|\s*$)"""
+    /** Where a location ends: before the next key=value, a "@position" of a seek, or at the end of the line. */
+    private const val END = """(?=\s+\w+=|@\d+(?:\s+->|\s*$)|\s*[\r\n]|\s*$)"""
 
     private val patterns = listOf(
         // content:// and file:// addresses.

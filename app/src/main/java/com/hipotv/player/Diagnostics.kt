@@ -107,8 +107,13 @@ internal fun diagnosticsReport(model: MainViewModel): String {
                 "Scan on open" to s.autoScan.value.toString(),
                 "Debug logging" to s.debugLogging.value.toString(),
             ),
-            playbackLines = PlaybackLog.recent().map { e ->
-                "${e.kind.name.take(3).lowercase()} ${e.source} ${e.what}${if (e.detail.isEmpty()) "" else " " + e.detail}"
+            playbackLines = PlaybackLog.recent().let { entries ->
+                // Seconds since the first line shown, so the length of a stall or a wait can be read off.
+                val start = entries.firstOrNull()?.atMs ?: 0L
+                entries.map { e ->
+                    val at = String.format(java.util.Locale.US, "+%.1fs", (e.atMs - start) / 1000.0)
+                    "$at ${e.kind.name.take(3).lowercase()} ${e.source} ${e.what}${if (e.detail.isEmpty()) "" else " " + e.detail}"
+                }
             },
         ),
     )
