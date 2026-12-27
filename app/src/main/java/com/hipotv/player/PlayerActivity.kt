@@ -245,7 +245,7 @@ class PlayerActivity : ComponentActivity() {
         override fun onTracksChanged(tracks: Tracks) {
             val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
             val id = controller?.currentMediaItem?.mediaId
-            if (video.isNotEmpty() && video.none { it.isSelected } && id != null && id != warnedAudioOnly) {
+            if (video.isNotEmpty() && video.none { it.isSelected || it.isSupported } && id != null && id != warnedAudioOnly) {
                 warnedAudioOnly = id
                 Toast.makeText(
                     this@PlayerActivity,
