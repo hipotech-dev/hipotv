@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -111,6 +113,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // For a slow start: how long the app itself took, from its process starting to its first screen.
+        if (Build.VERSION.SDK_INT >= 24) {
+            val opened = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
+            window.decorView.post {
+                val drawn = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
+                PlaybackLog.ui("app", "start", "activityAfterMs=$opened screenAfterMs=$drawn")
+            }
+        }
         setContent {
             HipoScreen(
                 model = model,

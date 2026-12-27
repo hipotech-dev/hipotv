@@ -15,6 +15,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -72,6 +73,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // opens" setting: someone who turned scanning off gets no scans. See AutoScanPolicy for the timing.
         app.contentResolver.registerContentObserver(Uri.parse("content://media"), true, mediaObserver)
         viewModelScope.launch { watchMediaChanges() }
+        val asked = SystemClock.elapsedRealtime()
+        viewModelScope.launch {
+            val rows = videos.first { it != null }
+            PlaybackLog.ui("app", "library read", "videos=${rows?.size} tookMs=${SystemClock.elapsedRealtime() - asked}")
+        }
     }
 
     @OptIn(FlowPreview::class)

@@ -75,7 +75,9 @@ data class PlaybackState(
      * drops such a track silently, which is how a video ends up behaving like an audio file.
      */
     val audioOnlyFallback: Boolean
-        get() = active && hasVideoTrack && !videoSelected && !buffering && error == null
+        get() = active && hasVideoTrack && !videoSelected && !buffering && error == null &&
+            // A track the device can play that is off for a moment, as when a new decoder is made, is not this.
+            pipeline != VideoPipelineState.TRACK_NOT_SELECTED
 
     /** The file should have a picture, but the player found no video track in it. */
     val noPictureTrack: Boolean
