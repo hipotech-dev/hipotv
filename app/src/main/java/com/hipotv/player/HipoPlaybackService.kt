@@ -19,6 +19,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -71,6 +72,9 @@ class HipoPlaybackService : MediaSessionService() {
 
     /** Fixes a load that stops making progress by itself, step by step. See [StallRecoveryPolicy]. */
     private val recovery = StallRecoveryPolicy()
+
+    /** The video the last first frame belonged to. */
+    private var firstFrameOf: String? = null
 
     private val frozenPicture = FrozenPicturePolicy()
 
@@ -326,12 +330,11 @@ class HipoPlaybackService : MediaSessionService() {
         override fun onRenderedFirstFrame() {
             // A frame after a decoder error means the decoder recovered by itself (decoder fallback): the error is over.
             PlaybackStateHub.codecError.value = null
-            PlaybackStateHub.renderedFrame.value = player.currentMediaItem?.mediaId
-            PlaybackLog.player("firstFrame", "media=${player.currentMediaItem?.mediaId}")
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            PlaybackStateHub.renderedFrame.value = null
+            // The next video's first frame can be drawn just before the player moves on to it: keep that one.
+            PlaybackStateHub.renderedFrame.value = firstFrameOf?.takeIf { it == mediaItem?.mediaId }
             PlaybackStateHub.codecError.value = null
             PlaybackLog.player("mediaItem", "${mediaItem?.mediaId} reason=${transitionReason(reason)}")
         }
@@ -497,8 +500,18 @@ class HipoPlaybackService : MediaSessionService() {
             decoderReuseEvaluation: DecoderReuseEvaluation?,
         ) = PlaybackLog.player("videoFormat", "${format.width}x${format.height} ${format.sampleMimeType}")
 
-        override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) =
-            PlaybackLog.player("firstFrame", "media=${player.currentMediaItem?.mediaId} pos=${player.currentPosition}")
+        override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+            // The event names the video the frame belongs to, which may not be the current one yet.
+            val timeline = eventTime.timeline
+            val id = if (eventTime.windowIndex < timeline.windowCount) {
+                timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId
+            } else {
+                player.currentMediaItem?.mediaId
+            }
+            firstFrameOf = id
+            PlaybackStateHub.renderedFrame.value = id
+            PlaybackLog.player("firstFrame", "media=$id pos=${player.currentPosition}")
+        }
 
         override fun onSurfaceSizeChanged(eventTime: AnalyticsListener.EventTime, width: Int, height: Int) =
             PlaybackLog.player("surface", "size=${width}x$height media=${player.currentMediaItem?.mediaId}")

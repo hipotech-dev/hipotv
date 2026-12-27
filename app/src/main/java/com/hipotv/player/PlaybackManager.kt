@@ -509,7 +509,13 @@ class PlaybackManager(private val app: Application) {
         diag("recovery", c, "step=$step cause=$pipeline")
         if (step != RenderStep.GIVE_UP) HipoPlaybackService.renderedFrame.value = null
         when (step) {
-            RenderStep.REATTACH_SURFACE -> surface.current?.takeUnless { handover.isAwaiting(it) }?.let { view ->
+            // Moving the surface froze the Realtek decoder, so there a new decoder is made instead.
+            RenderStep.REATTACH_SURFACE -> if (realtek) {
+                c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .build()
+                videoOffSince = now
+            } else surface.current?.takeUnless { handover.isAwaiting(it) }?.let { view ->
                 view.player = null
                 view.player = desiredPlayer()
             }
